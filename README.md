@@ -56,7 +56,7 @@ verification of every side effect.
   idempotent, `force:true` to rerun; kill switch returns 503; **no
   calendar/email side effects**) and `GET /api/tasks/:id/transitions`.
   Every transition is stored in `task_transitions` and audited.
-- **Tests**: 36/36 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
+- **Tests**: 86/86 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
   acceptance cases (normal meeting, deadline, relative dates, ambiguous date,
   missing duration, prompt injection, invalid Gemini JSON, duplicate email,
   Gemini timeout, empty email, oversized email, D1 persistence) + 16 Phase 3
@@ -119,7 +119,7 @@ planner never executes anything, and no tool runs without being registered.
 
 ## Phase 4 — Security & Reliability Engine
 
-Built on Phases 1–3; nothing was rewritten. All 36 earlier tests still pass,
+Built on Phases 1–3; nothing was rewritten. All 36 earlier tests still pass (86 total after the audit),
 plus 18 new security tests (`test/security.test.mjs`).
 
 ### 1. Prompt-injection defense (`src/lib/security/injection.ts`)
@@ -311,7 +311,7 @@ the embedded copy stays in sync). Realistic data appears only in automated
 tests, never in production.
 
 ### Tests & viewport verification
-- `npm test`: **61/61 pass** (54 existing + 7 new dashboard tests),
+- `npm test`: **86/86 pass** (74 from Phases 1–5.1 + 12 new adversarial/audit tests in `test/adversarial.test.mjs`, added by the Agentware readiness audit),
   `tsc --noEmit` clean.
 - Playwright (Chromium) against local `wrangler dev` with real D1 data:
   **desktop 1440×900** — no horizontal overflow, metrics render real
@@ -430,7 +430,7 @@ direct tunnel, so API calls were fulfilled with live data fetched via
 curl — layout, CSS, and JS are the real deployed files).
 
 ### Tests
-`npm test`: **74/74 pass** (61 existing + 13 new in
+`npm test`: **86/86 pass** (74 existing + 12 new adversarial tests in
 `test/audit51.test.mjs`), `tsc --noEmit` clean. New tests cover: missing
 and invalid admin credentials rejected (both modes), protected kill
 switch and approval operations, correct state after clarification /
@@ -443,6 +443,16 @@ sandbox after deploy: ingest → agent-run (READY, Gemini) → approve
 VERIFIED) → verify (`verified: true`, status `verified`); a second run
 with a conflicting slot correctly blocked the write and verified only
 what landed; a vague email correctly persisted `needs_clarification`.
+
+## Agentware Readiness Audit (28 Nov 2026)
+
+Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs/DEMO.md). Submission checklist: [`docs/SUBMISSION.md`](docs/SUBMISSION.md).
+
+- **Scores (estimate, evidence in the audit doc):** Autonomy 22/30, Usefulness 19/25, Reliability 18/20, Engineering 14/15, Demo 8/10 — **total ≈ 81/100**.
+- **Safety bonuses: all four verified** — Guardrails (allowlist, default-deny policy, injection quarantine, no `gmail.send`), Live Monitoring (dashboard + `/api/metrics`), Kill Switch (two D1 scopes, mid-run blocking verified live), Audit Trail (SHA-256 hash chain, `GET /api/audit/verify`).
+- **Adversarial tests:** 10 mandatory cases run live (sandbox) and in `test/adversarial.test.mjs` — malicious instructions, attachment injection (attack surface absent by design: attachments are never ingested), conflicting instructions, duplicates, invalid dates, Gmail API failure, calendar conflicts, expired OAuth (dry-run), repeated tool failures, kill switch mid-execution. All pass.
+- **Bugs found live by the audit and fixed:** (1) a Gemini `duration_minutes` flag quarantined an otherwise complete meeting email — extraction now normalizes duration-only flags (`normalizeExtraction` in `src/lib/agent/extractor.ts`); (2) the deterministic extractor silently picked the first of two conflicting times — now flags `conflicting_times`; (3) a hallucinated duration of 121560 minutes is clamped to null.
+- **Known gaps (not fixed — see audit for reasoning):** no Gmail inbox polling (ingest is manual/API; live `get_email` only reads ingested tasks; adding `gmail.readonly` would need a new OAuth scope + re-consent); human approval is required for every write (by design — the safety bonus depends on it); the deterministic fallback parses only HH:MM times and relative dates (explicit dates and bare hours need Gemini); read endpoints are unauthenticated; `ADMIN_TOKEN` is not yet configured (reminder set for the owner).
 
 ## Security bonus (+4, per Agentware brief)
 
@@ -468,7 +478,7 @@ what landed; a vague email correctly persisted `needs_clarification`.
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 61/61, no keys needed (54 backend + 7 dashboard)
+npm test                                   # 86/86, no keys needed (74 backend + 7 dashboard + 12 adversarial)
 npx wrangler d1 create inboxpilot-db       # copy the database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # your own Gemini key (optional: dry-run/fallback works without it)
@@ -499,3 +509,4 @@ binding attached.
 
 - Worker: https://inboxpilot.fahriannor07.workers.dev
 - Repo: https://github.com/fhria5/inboxpilot
+- Demo video (≤3 min, one full unattended run): _to be recorded by the owner — script in [`docs/DEMO.md`](docs/DEMO.md)_

@@ -104,7 +104,7 @@ export function resolveRelativeDate(text: string, reference: Date): DateResoluti
 
 export function resolveTimeAndDuration(text: string): TimeResolution {
   const flags: string[] = [];
-  const range = text.match(/(\d{1,2})[:.](\d{2})\s*(?:-|\u2013|to|s\/d|until|sampai)\s*(\d{1,2})[:.](\d{2})/);
+  const range = text.match(/(\d{1,2})[:.](\d{2})\s*(?:-|\u2013|to|s\/d|until|sampai|ends?|selesai|berakhir)\s*(\d{1,2})[:.](\d{2})/);
   if (range) {
     const h1 = Number(range[1]);
     const m1 = Number(range[2]);
@@ -122,6 +122,17 @@ export function resolveTimeAndDuration(text: string): TimeResolution {
   }
   const single = text.match(/\b(\d{1,2})[:.](\d{2})\b/);
   if (single && Number(single[1]) <= 23) {
+    // Two or more DISTINCT times in one email ("meet at 10:00, actually
+    // change it to 14:00") is a conflict, not a first-match-wins pick.
+    // The old code silently took the first time, which could schedule the
+    // wrong hour. Found live during the Agentware readiness audit.
+    const all = [...text.matchAll(/\b(\d{1,2})[:.](\d{2})\b/g)]
+      .map((m) => `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`)
+      .filter((t) => Number(t.slice(0, 2)) <= 23);
+    const distinct = [...new Set(all)];
+    if (distinct.length >= 2) {
+      return { time: null, duration_minutes: null, ambiguous: true, flags: ['conflicting_times'] };
+    }
     return {
       time: `${String(Number(single[1])).padStart(2, '0')}:${single[2]}`,
       duration_minutes: null,
