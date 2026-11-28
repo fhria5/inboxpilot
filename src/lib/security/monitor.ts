@@ -5,6 +5,9 @@ import { redactSecrets } from './redact.ts';
 
 export interface Metrics {
   tasks: {
+    /** Count of tasks currently in status 'received' — NOT the total.
+     *  The total lives in `total` below; the old code returned the total
+     *  here, which mislabeled the dashboard card (G-14). */
     received: number;
     completed: number;
     failed: number;
@@ -116,7 +119,7 @@ export async function collectMetrics(db: D1Database): Promise<Metrics> {
   };
   return {
     tasks: {
-      received: tasks.length,
+      received: count(tasks, 'received'),
       completed: count(tasks, 'verified') + count(tasks, 'executed'),
       failed: count(tasks, 'failed'),
       blocked: count(tasks, 'blocked'),

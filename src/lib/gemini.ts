@@ -103,12 +103,15 @@ export function extractDeterministic(
     const min1 = Number(m[2]);
     const h2 = Number(m[3]);
     const min2 = Number(m[4]);
-    time = `${String(h1).padStart(2, '0')}:${String(min1).padStart(2, '0')}`;
-    const d = h2 * 60 + min2 - (h1 * 60 + min1);
-    if (d > 0 && d <= 1440) duration = d;
+    // G-05: invalid minutes (e.g. "10:60") are rejected, not kept as a time.
+    if (min1 <= 59 && min2 <= 59) {
+      time = `${String(h1).padStart(2, '0')}:${String(min1).padStart(2, '0')}`;
+      const d = h2 * 60 + min2 - (h1 * 60 + min1);
+      if (d > 0 && d <= 1440) duration = d;
+    }
   } else {
     const single = text.match(/(\d{1,2}):(\d{2})/);
-    if (single) time = `${String(Number(single[1])).padStart(2, '0')}:${single[2]}`;
+    if (single && Number(single[2]) <= 59) time = `${String(Number(single[1])).padStart(2, '0')}:${single[2]}`;
   }
   return { intent, date, time, duration_minutes: duration, summary: subject.slice(0, 200) };
 }

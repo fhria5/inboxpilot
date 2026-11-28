@@ -13,6 +13,10 @@ import worker from '../src/index.ts';
 import { executeActions } from '../src/lib/exec/manager.ts';
 import { buildLiveAdapters, buildSandboxAdapters, ToolError } from '../src/lib/exec/adapters.ts';
 import { extractFacts } from '../src/lib/agent/extractor.ts';
+import { resolveRelativeDate, resolveTimeAndDuration } from '../src/lib/agent/dates.ts';
+import { collectMetrics } from '../src/lib/security/monitor.ts';
+import { ingestRateLimiter } from '../src/lib/security/ratelimit.ts';
+import { audit } from '../src/lib/db.ts';
 
 // ---- Generic fake D1 (same design as test/execution.test.mjs) ---------------
 const AUTO_ID = new Set(['audit_log', 'task_transitions', 'approvals', 'tool_executions', 'verification_results', 'execution_errors', 'security_events', 'recovery_records']);
@@ -441,4 +445,158 @@ test('12. regression: a hallucinated duration (121560 min) is clamped to null', 
   } finally {
     restore();
   }
+});
+
+// ---- Phase 1 regressions (GAP-AUDIT.md G-03..G-07, G-14, G-17) ----------------
+// Every test pins the exact probe case from the audit: the "before" behavior
+// was a silent wrong answer (or a missing guard); the "after" must ask for
+// clarification, flag the conflict, or refuse the request.
+
+const REF_SAT = new Date(Date.UTC(2026, 10, 28)); // Sat 2026-11-28
+
+// G-03. "minggu depan" is vague, not "next Sunday" ------------------------------
+test('13. regression (G-03): "minggu depan" never resolves to a Sunday', () => {
+  const vague = resolveRelativeDate('Rapat minggu depan', REF_SAT);
+  assert.equal(vague.date, null, 'a vague phrase must not produce a date');
+  assert.equal(vague.ambiguous, true);
+  assert.ok(vague.flags.includes('vague_next_week'));
+  const en = resolveRelativeDate('meet next week', REF_SAT);
+  assert.equal(en.date, null);
+  assert.equal(en.ambiguous, true);
+  // Guards: specific weekday phrases still resolve.
+  assert.equal(resolveRelativeDate('Senin depan', REF_SAT).date, '2026-11-30');
+  assert.equal(resolveRelativeDate('next Monday', REF_SAT).date, '2026-11-30');
+  assert.equal(resolveRelativeDate('rapat besok jam 10', REF_SAT).date, '2026-11-29');
+});
+
+test('14. regression (G-03): fallback extraction asks for clarification on "minggu depan"', async () => {
+  const { extraction, source } = await extractFacts(
+    {},
+    { subject: 'Rapat', sender: 'a@b.c', body: 'Rapat minggu depan jam 10 pagi', emailTimestamp: new Date('2026-11-28T00:00:00Z'), timezone: 'Asia/Makassar', category: 'meeting_request' },
+  );
+  assert.equal(source, 'fallback');
+  assert.equal(extraction.date, null);
+  assert.equal(extraction.needs_clarification, true);
+  assert.ok(extraction.clarification_flags.includes('vague_next_week'));
+});
+
+// G-04. Two distinct time ranges are a conflict ---------------------------------
+test('15. regression (G-04): two time ranges flag conflicting_times', () => {
+  const two = resolveTimeAndDuration('10:00-11:00, actually 14:00-15:00');
+  assert.equal(two.time, null);
+  assert.equal(two.ambiguous, true);
+  assert.ok(two.flags.includes('conflicting_times'));
+  const rangePlusTime = resolveTimeAndDuration('Meeting 10:00-11:00, actually 14:00');
+  assert.equal(rangePlusTime.time, null);
+  assert.ok(rangePlusTime.flags.includes('conflicting_times'));
+  // Guards: one range still resolves; repeating the same range is not a conflict.
+  const one = resolveTimeAndDuration('Meeting 10:00-11:00');
+  assert.equal(one.time, '10:00');
+  assert.equal(one.duration_minutes, 60);
+  assert.deepEqual(one.flags, []);
+  const repeated = resolveTimeAndDuration('Meeting 10:00-11:00, confirm 10:00');
+  assert.equal(repeated.time, '10:00');
+  assert.equal(repeated.duration_minutes, 60);
+});
+
+// G-05. Invalid minutes are rejected ---------------------------------------------
+test('16. regression (G-05): "10:60" is rejected, never a time', () => {
+  const bad = resolveTimeAndDuration('Meet at 10:60 tomorrow');
+  assert.equal(bad.time, null);
+  assert.equal(bad.ambiguous, true);
+  assert.ok(bad.flags.includes('invalid_time'));
+  const badRange = resolveTimeAndDuration('Meet 10:60-11:00 tomorrow');
+  assert.equal(badRange.time, null);
+  assert.ok(badRange.flags.includes('invalid_time'));
+  // Guard: a valid time still resolves.
+  assert.equal(resolveTimeAndDuration('Meet at 10:30 tomorrow').time, '10:30');
+});
+
+test('17. regression (G-05): fallback extraction clarifies on "10:60" instead of going READY', async () => {
+  const { extraction, source } = await extractFacts(
+    {},
+    { subject: 'Meet', sender: 'a@b.c', body: 'Meet at 10:60 tomorrow', emailTimestamp: new Date('2026-11-28T00:00:00Z'), timezone: 'Asia/Makassar', category: 'meeting_request' },
+  );
+  assert.equal(source, 'fallback');
+  assert.equal(extraction.time, null);
+  assert.equal(extraction.needs_clarification, true);
+  assert.ok(extraction.clarification_flags.includes('invalid_time'));
+});
+
+// G-06. Decimal durations ---------------------------------------------------------
+test('18. regression (G-06): "1.5 jam" is 90 minutes, not 300', () => {
+  assert.equal(resolveTimeAndDuration('selama 1.5 jam').duration_minutes, 90);
+  assert.equal(resolveTimeAndDuration('selama 1,5 jam').duration_minutes, 90);
+  assert.equal(resolveTimeAndDuration('selama 2 jam').duration_minutes, 120);
+  assert.equal(resolveTimeAndDuration('selama 2.5 jam').duration_minutes, 150);
+  assert.equal(resolveTimeAndDuration('90 menit').duration_minutes, 90);
+});
+
+// G-07. Ingest rate limiting + payload size cap ------------------------------------
+test('19. regression (G-07): ingest is rate-limited per IP with 429 + Retry-After', async () => {
+  const env = makeEnv();
+  ingestRateLimiter.reset();
+  const ip = '203.0.113.50';
+  for (let i = 0; i < 30; i++) {
+    const r = await call(env, 'POST', '/api/ingest', {
+      idempotency_key: `p1-rl-${i}`, subject: 'Hi', from: 'a@b.c', body: 'hello',
+    }, { 'CF-Connecting-IP': ip });
+    assert.equal(r.status, 201, `request ${i + 1} must be allowed`);
+  }
+  const over = await worker.fetch(
+    new Request('https://test.invalid/api/ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+      body: JSON.stringify({ idempotency_key: 'p1-rl-31', subject: 'Hi', from: 'a@b.c', body: 'hello' }),
+    }),
+    env,
+  );
+  assert.equal(over.status, 429);
+  assert.ok(over.headers.get('Retry-After'), '429 must carry Retry-After');
+  assert.equal(JSON.parse(await over.text()).ok, false);
+});
+
+test('20. regression (G-07): oversized ingest body is rejected with 413 before parsing', async () => {
+  const env = makeEnv();
+  ingestRateLimiter.reset();
+  const ip = '203.0.113.51';
+  const big = await call(env, 'POST', '/api/ingest', {
+    idempotency_key: 'p1-big', subject: 'Hi', from: 'a@b.c', body: 'x'.repeat(70_000),
+  }, { 'CF-Connecting-IP': ip });
+  assert.equal(big.status, 413);
+  // Guard: a normal body from the same IP still works.
+  const small = await call(env, 'POST', '/api/ingest', {
+    idempotency_key: 'p1-small', subject: 'Hi', from: 'a@b.c', body: 'hello',
+  }, { 'CF-Connecting-IP': ip });
+  assert.equal(small.status, 201);
+});
+
+// G-14. metrics.tasks.received is the true status count, not the total ----------
+test('21. regression (G-14): metrics.tasks.received counts status received, total is separate', async () => {
+  const env = makeEnv();
+  const a = await call(env, 'POST', '/api/ingest', { idempotency_key: 'p1-m1', subject: 'A', from: 'a@b.c', body: 'hi' });
+  const b = await call(env, 'POST', '/api/ingest', { idempotency_key: 'p1-m2', subject: 'B', from: 'a@b.c', body: 'hi' });
+  assert.equal(a.status, 201);
+  assert.equal(b.status, 201);
+  await env.DB.prepare('UPDATE tasks SET status = ? WHERE id = ?').bind('executed', b.data.task.id).run();
+  const m = await collectMetrics(env.DB);
+  assert.equal(m.tasks.total, 2);
+  assert.equal(m.tasks.received, 1, 'only one task is still in status received');
+  assert.equal(m.tasks.by_status.received, 1);
+  assert.equal(m.tasks.by_status.executed, 1);
+});
+
+// G-17. Legacy /verify fallback no longer marks a task verified --------------------
+test('22. regression (G-17): a bare executed audit row does not verify a task', async () => {
+  const env = makeEnv();
+  const ing = await call(env, 'POST', '/api/ingest', { idempotency_key: 'p1-v1', subject: 'Hi', from: 'a@b.c', body: 'hello' });
+  const id = ing.data.task.id;
+  // Legacy state: an 'executed' audit row exists, but there are no Phase 3
+  // verification records for this task.
+  await audit(env.DB, id, 'executed', 'overall=completed dry_run=false');
+  const verify = await call(env, 'POST', `/api/tasks/${id}/verify`, {});
+  assert.equal(verify.data.verified, false, JSON.stringify(verify.data));
+  assert.equal(verify.data.status, 'not_verified');
+  const task = await call(env, 'GET', `/api/tasks/${id}`);
+  assert.equal(task.data.task.status, 'received', 'the task status must not be promoted to verified');
 });

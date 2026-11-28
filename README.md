@@ -56,11 +56,11 @@ verification of every side effect.
   idempotent, `force:true` to rerun; kill switch returns 503; **no
   calendar/email side effects**) and `GET /api/tasks/:id/transitions`.
   Every transition is stored in `task_transitions` and audited.
-- **Tests**: 86/86 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
+- **Tests**: 96/96 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
   acceptance cases (normal meeting, deadline, relative dates, ambiguous date,
   missing duration, prompt injection, invalid Gemini JSON, duplicate email,
   Gemini timeout, empty email, oversized email, D1 persistence) + 16 Phase 3
-  execution tests (see below).
+  execution tests (see below) + 10 Phase 1 hardening regression tests (G-03–G-07, G-14, G-17).
 
 ## Phase 3 — Tool Execution Engine
 
@@ -119,7 +119,7 @@ planner never executes anything, and no tool runs without being registered.
 
 ## Phase 4 — Security & Reliability Engine
 
-Built on Phases 1–3; nothing was rewritten. All 36 earlier tests still pass (86 total after the audit),
+Built on Phases 1–3; nothing was rewritten. All 36 earlier tests still pass (96 total after Phase 1 hardening),
 plus 18 new security tests (`test/security.test.mjs`).
 
 ### 1. Prompt-injection defense (`src/lib/security/injection.ts`)
@@ -311,7 +311,7 @@ the embedded copy stays in sync). Realistic data appears only in automated
 tests, never in production.
 
 ### Tests & viewport verification
-- `npm test`: **86/86 pass** (74 from Phases 1–5.1 + 12 new adversarial/audit tests in `test/adversarial.test.mjs`, added by the Agentware readiness audit),
+- `npm test`: **96/96 pass** (74 from Phases 1–5.1 + 12 new adversarial/audit tests in `test/adversarial.test.mjs`, added by the Agentware readiness audit, + 10 Phase 1 hardening regression tests in the same file),
   `tsc --noEmit` clean.
 - Playwright (Chromium) against local `wrangler dev` with real D1 data:
   **desktop 1440×900** — no horizontal overflow, metrics render real
@@ -430,8 +430,8 @@ direct tunnel, so API calls were fulfilled with live data fetched via
 curl — layout, CSS, and JS are the real deployed files).
 
 ### Tests
-`npm test`: **86/86 pass** (74 existing + 12 new adversarial tests in
-`test/audit51.test.mjs`), `tsc --noEmit` clean. New tests cover: missing
+`npm test`: **96/96 pass** (74 existing + 12 new adversarial tests in
+`test/adversarial.test.mjs` + 10 Phase 1 hardening regression tests in the same file), `tsc --noEmit` clean. New tests cover: missing
 and invalid admin credentials rejected (both modes), protected kill
 switch and approval operations, correct state after clarification /
 policy denial / approval requirement, no completion before verification,
@@ -444,6 +444,45 @@ VERIFIED) → verify (`verified: true`, status `verified`); a second run
 with a conflicting slot correctly blocked the write and verified only
 what landed; a vague email correctly persisted `needs_clarification`.
 
+## Pre-submission hardening — gap-closure Phase 1 (28 Nov 2026)
+
+Audit-only gap review (`docs/GAP-AUDIT.md`, 21 gaps G-01–G-21, no Critical).
+The approved Phase 1 batch fixed the silent-wrong-answer bugs and the cheap
+hardening items, locally only — no new OAuth scope, no polling, no follow-ups,
+no digest, no redesign, no architecture change:
+
+- **G-03 — "minggu depan"**: vague phrases are now checked *before* the
+  weekday loop in `resolveRelativeDate` (`src/lib/agent/dates.ts`), so the
+  phrase flags `vague_next_week` and asks for clarification instead of
+  silently resolving to next Sunday.
+- **G-04 — two time ranges**: `resolveTimeAndDuration` now flags
+  `conflicting_times` when two distinct ranges (or a range plus a different
+  lone time) appear, instead of silently taking the first.
+- **G-05 — strict time validation**: minutes > 59 (e.g. `"10:60"`) are
+  rejected with an `invalid_time` flag in `resolveTimeAndDuration` and in
+  the legacy `extractDeterministic` (`src/lib/gemini.ts`); the deterministic
+  fallback in `extractFacts` is now validated through `ExtractionSchema`,
+  the same schema Gemini output already went through.
+- **G-06 — decimal durations**: `"1.5 jam"` parses to 90 minutes (and
+  `"1,5 jam"` too); the old regex matched the `5 jam` inside `1.5 jam`
+  and produced 300.
+- **G-07 — ingest hardening**: `POST /api/ingest` is now rate-limited
+  (30 requests/minute per IP, 429 with `Retry-After`) and has a 64 KB
+  request-size cap (413, enforced before parsing) — see
+  `src/lib/security/ratelimit.ts`.
+- **G-14 — metric label**: `metrics.tasks.received` is now the true count
+  of tasks in status `received` (it used to return the total); the
+  dashboard card says so and the "Tasks selesai" denominator uses
+  `tasks.total`.
+- **G-17 — legacy `/verify` fallback**: a bare `executed` audit row no
+  longer marks a task verified. With no Phase 3 verification records the
+  endpoint returns `not_verified` and leaves the stored task status
+  untouched; tasks that already have verification records are unaffected.
+
+Regression tests 13–22 in `test/adversarial.test.mjs` pin the exact probe
+cases from the audit. Suite: **96/96 pass**, `tsc` clean. Not deployed,
+not pushed — awaiting owner approval.
+
 ## Agentware Readiness Audit (28 Nov 2026)
 
 Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs/DEMO.md). Submission checklist: [`docs/SUBMISSION.md`](docs/SUBMISSION.md).
@@ -452,7 +491,7 @@ Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs
 - **Safety bonuses: all four verified** — Guardrails (allowlist, default-deny policy, injection quarantine, no `gmail.send`), Live Monitoring (dashboard + `/api/metrics`), Kill Switch (two D1 scopes, mid-run blocking verified live), Audit Trail (SHA-256 hash chain, `GET /api/audit/verify`).
 - **Adversarial tests:** 10 mandatory cases run live (sandbox) and in `test/adversarial.test.mjs` — malicious instructions, attachment injection (attack surface absent by design: attachments are never ingested), conflicting instructions, duplicates, invalid dates, Gmail API failure, calendar conflicts, expired OAuth (dry-run), repeated tool failures, kill switch mid-execution. All pass.
 - **Bugs found live by the audit and fixed:** (1) a Gemini `duration_minutes` flag quarantined an otherwise complete meeting email — extraction now normalizes duration-only flags (`normalizeExtraction` in `src/lib/agent/extractor.ts`); (2) the deterministic extractor silently picked the first of two conflicting times — now flags `conflicting_times`; (3) a hallucinated duration of 121560 minutes is clamped to null.
-- **Known gaps (not fixed — see audit for reasoning):** no Gmail inbox polling (ingest is manual/API; live `get_email` only reads ingested tasks; adding `gmail.readonly` would need a new OAuth scope + re-consent); human approval is required for every write (by design — the safety bonus depends on it); the deterministic fallback parses only HH:MM times and relative dates (explicit dates and bare hours need Gemini); read endpoints are unauthenticated; `ADMIN_TOKEN` is not yet configured (reminder set for the owner).
+- **Known gaps (not fixed — see audit for reasoning):** no Gmail inbox polling (ingest is manual/API; live `get_email` only reads ingested tasks; adding `gmail.readonly` would need a new OAuth scope + re-consent); human approval is required for every write (by design — the safety bonus depends on it); the deterministic fallback parses only HH:MM times and relative dates (explicit dates and bare hours need Gemini); read endpoints are unauthenticated; `ADMIN_TOKEN` is not yet configured (reminder set for the owner). Fixed in the Phase 1 hardening batch (28 Nov): G-03 "minggu depan", G-04 two-range conflicts, G-05 invalid minutes, G-06 decimal durations, G-07 ingest rate limit + size cap, G-14 metric label, G-17 legacy `/verify` fallback — see the section above.
 
 ## Security bonus (+4, per Agentware brief)
 
@@ -478,7 +517,7 @@ Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 86/86, no keys needed (74 backend + 7 dashboard + 12 adversarial)
+npm test                                   # 96/96, no keys needed (74 Phases 1–5.1 + 12 adversarial + 10 Phase 1 regressions)
 npx wrangler d1 create inboxpilot-db       # copy the database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # your own Gemini key (optional: dry-run/fallback works without it)

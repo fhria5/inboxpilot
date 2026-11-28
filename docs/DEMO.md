@@ -43,7 +43,7 @@ If the dashboard shows a conflict at execute time, pick another hour
 - **Autonomy (30%):** 0:50–2:20 — classify → extract → plan → conflict-check → execute → verify, multi-step, in order, no hand-holding between steps.
 - **Usefulness (25%):** 1:40–2:20 — a real calendar event + a real reply draft from one email; conflict detection prevents double-booking.
 - **Reliability (20%):** 2:20–2:45 — independent verification, audit chain, idempotent ingest; mention the bounded retries in narration if time allows.
-- **Engineering (15%):** 0:00–0:20 — the dashboard, the pipeline states, the trace; the repo + `npm test` 86/86 are linked in the submission.
+- **Engineering (15%):** 0:00–0:20 — the dashboard, the pipeline states, the trace; the repo + `npm test` 96/96 are linked in the submission.
 - **Demo (10%):** the whole take — one continuous run, real data, no faked metrics.
 
 ## If something goes wrong on camera

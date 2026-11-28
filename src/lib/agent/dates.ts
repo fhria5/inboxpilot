@@ -79,6 +79,15 @@ export function resolveRelativeDate(text: string, reference: Date): DateResoluti
   if (inDays) {
     return { date: fmt(addDays(reference, Number(inDays[1]))), ambiguous: false, flags };
   }
+  // Vague phrases are checked BEFORE the weekday loops: "minggu depan"
+  // ("next week") is vague, not "next Sunday" — the old order let the
+  // WEEKDAYS_ID loop match "minggu depan" first and silently return a
+  // Sunday. A vague phrase never produces a date (G-03).
+  if (/\bnext week\b/.test(lower) || /\bminggu depan\b/.test(lower)) flags.push('vague_next_week');
+  if (/\bsoon\b/.test(lower) || /\bsegera\b/.test(lower)) flags.push('vague_soon');
+  if (/\basap\b/.test(lower)) flags.push('vague_asap');
+  if (/\bsometime\b/.test(lower) || /\bkapan-kapan\b/.test(lower)) flags.push('vague_sometime');
+  if (flags.length > 0) return { date: null, ambiguous: true, flags };
   // Next weekday: "next Monday" / "Senin depan".
   for (let i = 0; i < 7; i++) {
     const en = WEEKDAYS_EN[i];
@@ -93,61 +102,101 @@ export function resolveRelativeDate(text: string, reference: Date): DateResoluti
       return { date: fmt(addDays(reference, diff)), ambiguous: false, flags };
     }
   }
-  // Vague: never guess.
-  if (/\bnext week\b/.test(lower) || /\bminggu depan\b/.test(lower)) flags.push('vague_next_week');
-  if (/\bsoon\b/.test(lower) || /\bsegera\b/.test(lower)) flags.push('vague_soon');
-  if (/\basap\b/.test(lower)) flags.push('vague_asap');
-  if (/\bsometime\b/.test(lower) || /\bkapan-kapan\b/.test(lower)) flags.push('vague_sometime');
-  if (flags.length > 0) return { date: null, ambiguous: true, flags };
   return { date: null, ambiguous: false, flags };
 }
 
+/** All `HH:MM`-like tokens in the text (hours and minutes as numbers). */
+function allTimes(text: string): Array<{ h: number; m: number; label: string }> {
+  return [...text.matchAll(/\b(\d{1,2})[:.](\d{2})\b/g)].map((m) => ({
+    h: Number(m[1]),
+    m: Number(m[2]),
+    label: `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`,
+  }));
+}
+
+const RANGE_RE =
+  /(\d{1,2})[:.](\d{2})\s*(?:-|\u2013|to|s\/d|until|sampai|ends?|selesai|berakhir)\s*(\d{1,2})[:.](\d{2})/g;
+
 export function resolveTimeAndDuration(text: string): TimeResolution {
   const flags: string[] = [];
-  const range = text.match(/(\d{1,2})[:.](\d{2})\s*(?:-|\u2013|to|s\/d|until|sampai|ends?|selesai|berakhir)\s*(\d{1,2})[:.](\d{2})/);
-  if (range) {
-    const h1 = Number(range[1]);
-    const m1 = Number(range[2]);
-    const h2 = Number(range[3]);
-    const m2 = Number(range[4]);
-    if (h1 <= 23 && h2 <= 23) {
-      const dur = h2 * 60 + m2 - (h1 * 60 + m1);
+  // Range(s) first: "10:00-11:00". Two DISTINCT ranges — or a range plus a
+  // different lone time — is a conflict, not a first-match-wins pick (G-04).
+  const ranges = [...text.matchAll(RANGE_RE)].map((m) => ({
+    h1: Number(m[1]),
+    m1: Number(m[2]),
+    h2: Number(m[3]),
+    m2: Number(m[4]),
+    start: `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`,
+    end: `${String(Number(m[3])).padStart(2, '0')}:${m[4]}`,
+  }));
+  if (ranges.length > 0) {
+    const first = ranges[0];
+    // Invalid minutes (e.g. "10:60") are rejected, not silently kept (G-05).
+    if (first.m1 > 59 || first.m2 > 59) {
+      return { time: null, duration_minutes: null, ambiguous: true, flags: ['invalid_time'] };
+    }
+    if (first.h1 <= 23 && first.h2 <= 23) {
+      const distinctRanges = new Set(ranges.map((r) => `${r.start}-${r.end}`));
+      const extra = allTimes(text)
+        .filter((t) => t.h <= 23 && t.m <= 59)
+        .map((t) => t.label)
+        .filter((t) => t !== first.start && t !== first.end);
+      if (distinctRanges.size >= 2 || extra.length > 0) {
+        return { time: null, duration_minutes: null, ambiguous: true, flags: ['conflicting_times'] };
+      }
+      const dur = first.h2 * 60 + first.m2 - (first.h1 * 60 + first.m1);
       return {
-        time: `${String(h1).padStart(2, '0')}:${String(m1).padStart(2, '0')}`,
+        time: first.start,
         duration_minutes: dur > 0 && dur <= 1440 ? dur : null,
         ambiguous: false,
         flags,
       };
     }
+    // Hours out of range (e.g. "25:00-26:00"): fall through to the
+    // single-time path, which drops them — same as before.
   }
   const single = text.match(/\b(\d{1,2})[:.](\d{2})\b/);
-  if (single && Number(single[1]) <= 23) {
-    // Two or more DISTINCT times in one email ("meet at 10:00, actually
-    // change it to 14:00") is a conflict, not a first-match-wins pick.
-    // The old code silently took the first time, which could schedule the
-    // wrong hour. Found live during the Agentware readiness audit.
-    const all = [...text.matchAll(/\b(\d{1,2})[:.](\d{2})\b/g)]
-      .map((m) => `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`)
-      .filter((t) => Number(t.slice(0, 2)) <= 23);
-    const distinct = [...new Set(all)];
-    if (distinct.length >= 2) {
-      return { time: null, duration_minutes: null, ambiguous: true, flags: ['conflicting_times'] };
+  if (single) {
+    // Any plausible time with invalid minutes (e.g. "10:60") is rejected
+    // outright (G-05) — it must never reach a plan as a real time.
+    if (allTimes(text).some((t) => t.h <= 23 && t.m > 59)) {
+      return { time: null, duration_minutes: null, ambiguous: true, flags: ['invalid_time'] };
     }
-    return {
-      time: `${String(Number(single[1])).padStart(2, '0')}:${single[2]}`,
-      duration_minutes: null,
-      ambiguous: false,
-      flags,
-    };
+    if (Number(single[1]) <= 23) {
+      // Two or more DISTINCT times in one email ("meet at 10:00, actually
+      // change it to 14:00") is a conflict, not a first-match-wins pick.
+      // The old code silently took the first time, which could schedule the
+      // wrong hour. Found live during the Agentware readiness audit.
+      const distinct = [
+        ...new Set(
+          allTimes(text)
+            .filter((t) => t.h <= 23)
+            .map((t) => t.label),
+        ),
+      ];
+      if (distinct.length >= 2) {
+        return { time: null, duration_minutes: null, ambiguous: true, flags: ['conflicting_times'] };
+      }
+      return {
+        time: `${String(Number(single[1])).padStart(2, '0')}:${single[2]}`,
+        duration_minutes: null,
+        ambiguous: false,
+        flags,
+      };
+    }
   }
+  // Duration: decimal-aware, so "1.5 jam" is 90 minutes — not 300 (the old
+  // `(\d+) jam` regex matched the "5 jam" inside "1.5 jam"). Both the dot
+  // and the Indonesian decimal comma ("1,5 jam") are accepted (G-06).
   const durMatch =
-    text.match(/(\d+)\s*(?:minutes?|menit)\b/i) || text.match(/(\d+)\s*(?:hours?|jam)\b/i);
+    text.match(/(\d+(?:[.,]\d+)?)\s*(?:minutes?|menit)\b/i) ||
+    text.match(/(\d+(?:[.,]\d+)?)\s*(?:hours?|jam)\b/i);
   if (durMatch) {
-    const n = Number(durMatch[1]);
+    const n = Number(durMatch[1].replace(',', '.'));
     const isHours = /hour|jam/i.test(durMatch[0]);
     return {
       time: null,
-      duration_minutes: isHours ? n * 60 : n,
+      duration_minutes: isHours ? Math.round(n * 60) : Math.round(n),
       ambiguous: false,
       flags,
     };

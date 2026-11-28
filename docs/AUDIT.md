@@ -61,23 +61,29 @@ documented as a gap, not bolted on days before the freeze.
 real draft `r-8053218090834005737`); `src/lib/exec/adapters.ts`.
 
 ### Reliability — 18/20
+
 Bounded retries (transient-only), idempotency with atomic claims,
 reconciliation before retrying uncertain writes, independent
-verification, recovery engine, kill switch, and 86 tests including 12
-adversarial ones. The audit found two real reliability bugs live and
+verification, recovery engine, kill switch, and 96 tests including 12
+adversarial ones + 10 Phase 1 regression tests. The audit found two real reliability bugs live and
 fixed them (see §4). Remaining risk is external: Gemini nondeterminism
 is contained (schema validation + deterministic fallback + normalization)
 but not eliminated.
-**Evidence:** TEST 86/86; LIVE adversarial tests A–G (see §3).
+**Evidence:** TEST 96/96; LIVE adversarial tests A–G (see §3).
+
+> **Update — Phase 1 hardening, 28 Nov 2026 (see §9):** the remaining
+> silent-wrong-answer extractor bugs (G-03, G-04, G-05, G-06) and the
+> missing ingest rate limiting (G-07) are fixed and regression-tested, so
+> this dimension is now **19/20**.
 
 ### Engineering — 14/15
 Clean module boundaries (agent / exec / security), Zod schemas on every
-tool boundary, 4 D1 migrations, 86 tests, zero external dashboard
+tool boundary, 4 D1 migrations, 96 tests, zero external dashboard
 dependencies, honest docs (provenance note, known limitations). One
 point off: the README's test counts had gone stale twice (61/61, 74/74)
 before this audit corrected them to 86/86 — counts must be re-checked
-on every push.
-**Evidence:** repo layout; `npm test` 86/86; `tsc --noEmit` clean.
+on every push. (Phase 1 hardening later updated them to 96/96.)
+**Evidence:** repo layout; `npm test` 96/96; `tsc --noEmit` clean.
 
 ### Demo — 8/10
 The dashboard is a polished dark-first operations center with a real
@@ -90,6 +96,8 @@ frames it honestly as the designed human gate.
 **Evidence:** `docs/DEMO.md`; Playwright viewport checks (Phase 5).
 
 ### Total estimate: 22 + 19 + 18 + 14 + 8 = **81/100**
+
+> **Update — Phase 1 hardening, 28 Nov 2026 (see §9):** the three silent-wrong-answer extractor bugs are fixed and ingest is hardened, so Reliability is now **19/20** and the total is **82/100**. Nothing else changed.
 
 ## 3. Safety bonuses (+4) — all four VERIFIED
 
@@ -206,4 +214,33 @@ restructure, no branding rename.
 3. Bare-hour and explicit-date parsing in the deterministic fallback, so
    the no-key path matches the Gemini path more closely.
 4. Role-based approval (approver ≠ requester) for multi-user deployments.
-5. Rate limiting + payload caps on `/api/ingest`.
+5. Rate limiting + payload caps on `/api/ingest`. **Done in Phase 1
+   hardening (28 Nov 2026, §9):** 30 requests/minute per IP (429 with
+   `Retry-After`) + 64 KB body cap (413), `src/lib/security/ratelimit.ts`,
+   regression tests 19–20.
+
+## 9. Phase 1 hardening (28 Nov 2026 — after this audit)
+
+Follow-up gap audit: `docs/GAP-AUDIT.md` (21 gaps G-01–G-21, no Critical).
+The owner approved the Phase 1 batch; it was implemented locally only
+(not deployed, not pushed at the time of writing). No new OAuth scope, no
+polling, no follow-ups, no digest, no redesign, no architecture change.
+
+| Gap | Fix | Files | Tests |
+|---|---|---|---|
+| G-03 "minggu depan" → Sunday | Vague phrases checked before the weekday loop; flags `vague_next_week` | `src/lib/agent/dates.ts` | 13, 14 |
+| G-04 two time ranges | Distinct ranges (or range + lone time) flag `conflicting_times` | `src/lib/agent/dates.ts` | 15 |
+| G-05 "10:60" accepted | Minutes > 59 rejected (`invalid_time`); fallback validated through `ExtractionSchema`; legacy `extractDeterministic` also validates minutes | `src/lib/agent/dates.ts`, `src/lib/agent/extractor.ts`, `src/lib/gemini.ts` | 16, 17 |
+| G-06 "1.5 jam" → 300 min | Decimal-aware duration regex (dot and comma); 90 min | `src/lib/agent/dates.ts` | 18 |
+| G-07 no ingest limits | 30 req/min per IP (429 + `Retry-After`), 64 KB body cap (413, before parsing) | `src/lib/security/ratelimit.ts` (new), `src/index.ts` | 19, 20 |
+| G-14 misleading metric | `metrics.tasks.received` is now the true status count; dashboard labels + denominator use `tasks.total` | `src/lib/security/monitor.ts`, `public/index.html`, `src/dashboard.ts` | 21 |
+| G-17 legacy `/verify` | A bare `executed` audit row no longer verifies a task; returns `not_verified`, stored status untouched | `src/index.ts` | 22 |
+
+Verification (local only): `npx tsc --noEmit` clean; `npm test` **96/96
+pass, 0 fail** (86 existing + 10 new regression tests 13–22 in
+`test/adversarial.test.mjs`). No regression in approval, execution, kill
+switch, audit chain, idempotency, Calendar, or Gmail draft paths — the
+existing suite covering those still passes unchanged. Scores after Phase 1:
+Reliability **19/20**, total **≈ 82/100**; all four safety bonuses remain
+VERIFIED. Still open: G-01 `ADMIN_TOKEN` (owner action), G-02 polling,
+G-08 follow-ups, G-09 digest (all Phase 2, post-submit).
