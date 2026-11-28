@@ -84,8 +84,13 @@ export interface MaterializeInput {
 }
 
 function addMinutes(start: string, minutes: number): string {
-  const d = new Date(start.length === 16 ? `${start}:00` : start);
-  const out = new Date(d.getTime() + minutes * 60_000);
+  // Treat the wall-clock input as UTC throughout: parsing it as local time
+  // and formatting with getUTC* shifted the result by the runtime offset
+  // (e.g. 10:00 WITA became 03:00 UTC), so end landed before start.
+  const [datePart, timePart] = start.split('T');
+  const [y, m, day] = datePart.split('-').map(Number);
+  const [hh, mm, ss = 0] = timePart.split(':').map(Number);
+  const out = new Date(Date.UTC(y, m - 1, day, hh, mm, ss) + minutes * 60_000);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${out.getUTCFullYear()}-${p(out.getUTCMonth() + 1)}-${p(out.getUTCDate())}T${p(out.getUTCHours())}:${p(out.getUTCMinutes())}`;
 }

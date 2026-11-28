@@ -26,18 +26,22 @@ const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
 
 export function isRealDatetime(value: string): boolean {
   if (!ISO_DATETIME_RE.test(value)) return false;
-  const d = new Date(value.length === 16 ? `${value}:00` : value);
-  if (Number.isNaN(d.getTime())) return false;
   // Round-trip check: reject impossible dates such as 2026-02-30.
+  // Validate as a wall-clock datetime in UTC so the result does not depend
+  // on the runtime's local timezone (Workers runs UTC; local shells vary —
+  // parsing without a zone then comparing getUTC* rejected every valid
+  // datetime under a non-UTC TZ such as Asia/Makassar).
   const [datePart, timePart] = value.split('T');
   const [y, m, day] = datePart.split('-').map(Number);
-  const [hh, mm] = timePart.split(':').map(Number);
+  const [hh, mm, ss = 0] = timePart.split(':').map(Number);
+  const d = new Date(Date.UTC(y, m - 1, day, hh, mm, ss));
   return (
     d.getUTCFullYear() === y &&
     d.getUTCMonth() + 1 === m &&
     d.getUTCDate() === day &&
     d.getUTCHours() === hh &&
-    d.getUTCMinutes() === mm
+    d.getUTCMinutes() === mm &&
+    d.getUTCSeconds() === ss
   );
 }
 
