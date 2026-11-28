@@ -311,10 +311,10 @@ test('7. calendar conflict: a slot overlapping a seeded event is blocked, draft 
   const env = makeEnv();
   const ing = await call(env, 'POST', '/api/ingest', {
     idempotency_key: 'adv-7', subject: 'Conflict slot', from: 'rekan@kantor.com',
-    // "besok" = 2026-11-29, 09:00 overlaps the seeded Team standup 09:00-09:30.
-    // (The deterministic parser only understands relative dates; the
-    // explicit "29 November 2026" form needs Gemini.)
-    body: 'Meeting besok jam 09:00 selama 60 menit.',
+    // ISO date 2026-11-29, 09:00 overlaps the seeded Team standup 09:00-09:30.
+    // (ISO is used deliberately: the relative "besok" form only lands on
+    // 29 Nov when today is 28 Nov, so the test rotted at midnight.)
+    body: 'Meeting 2026-11-29 jam 09:00 selama 60 menit.',
   });
   const id = ing.data.task.id;
   const run = await call(env, 'POST', `/api/tasks/${id}/agent-run`, {});

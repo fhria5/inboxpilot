@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.ts';
 import { extractFacts } from '../src/lib/agent/extractor.ts';
 import { callGeminiJson } from '../src/lib/agent/gemini.ts';
-import { resolveRelativeDate } from '../src/lib/agent/dates.ts';
+import { localDateOf, resolveRelativeDate } from '../src/lib/agent/dates.ts';
 import { canTransition } from '../src/lib/agent/stateMachine.ts';
 import { boundBody } from '../src/lib/agent/context.ts';
 
@@ -130,6 +130,14 @@ async function ingest(env, key, subject, from, body) {
   return r.data.task.id;
 }
 
+// Expected date for relative phrases, anchored on today in Asia/Makassar
+// (the same anchor the product uses). Hardcoded dates rot at midnight.
+function plusDays(n) {
+  const d = localDateOf(new Date(), 'Asia/Makassar');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
 // 1. Normal meeting -----------------------------------------------------------
 test('1. normal meeting: agent-run READY with correct extraction', async () => {
   const env = makeEnv();
@@ -138,7 +146,7 @@ test('1. normal meeting: agent-run READY with correct extraction', async () => {
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.status, 'READY');
   assert.equal(r.data.classification.category, 'meeting_request');
-  assert.equal(r.data.extraction.date, '2026-11-29');
+  assert.equal(r.data.extraction.date, plusDays(1));
   assert.equal(r.data.extraction.time, '10:00');
   assert.equal(r.data.extraction.duration_minutes, 60);
   assert.deepEqual(r.data.plan.required_tools, ['calendar.check_conflict', 'calendar.create_event', 'gmail.create_draft']);
@@ -151,7 +159,7 @@ test('2. deadline extraction resolves a relative date', async () => {
   const id = await ingest(env, 'k2', 'Report deadline', 'boss@example.com', 'Please submit the final report in 3 days. This is the deadline.');
   const r = await call(env, 'POST', `/api/tasks/${id}/agent-run`, {});
   assert.equal(r.data.classification.category, 'deadline');
-  assert.equal(r.data.extraction.date, '2026-12-01');
+  assert.equal(r.data.extraction.date, plusDays(3));
 });
 
 // 3. Relative dates ------------------------------------------------------------

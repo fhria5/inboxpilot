@@ -236,7 +236,7 @@ const routes = [
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const by = String(body.approved_by ?? 'user');
     const expiresInSeconds = typeof body.expires_in_seconds === 'number' ? body.expires_in_seconds : undefined;
@@ -278,7 +278,7 @@ const routes = [
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const requestedBy = String(body.requested_by ?? 'user');
     const expiresInSeconds = typeof body.expires_in_seconds === 'number' ? body.expires_in_seconds : undefined;
@@ -307,7 +307,7 @@ const routes = [
     if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const by = String(body.rejected_by ?? 'user');
     let request;
@@ -339,7 +339,7 @@ const routes = [
     if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const mode = getExecutionMode(env);
     const result = await runRecovery(env.DB, id, mode, env);
     if (!result) return err('task not found', 404);
@@ -370,7 +370,7 @@ const routes = [
     // mode-aware server-side gate as approve / kill-switch.
     const gate = await adminGate(req, env, 'execute');
     if ('res' in gate) return gate.res;
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'awaiting_approval') return err('approval required before execute', 403);
@@ -525,7 +525,7 @@ const routes = [
     // Phase 5.1: mode-aware server-side admin auth (see security/admin.ts).
     const gate = await adminGate(req, env, 'kill-switch');
     if ('res' in gate) return gate.res;
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const on = body.enabled === true || body.enabled === '1' || body.enabled === 1;
     const scope = body.scope === 'account' ? 'account' : 'execution';
