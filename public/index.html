@@ -317,7 +317,7 @@ thead th {
   text-align: start; font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase;
   padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap;
 }
-tbody td, tbody th { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tbody td, tbody th { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
 tbody tr:last-child td, tbody tr:last-child th { border-bottom: none; }
 tbody tr:hover { background: var(--surface-2); }
 tbody tr.clickable { cursor: pointer; }
@@ -352,6 +352,7 @@ ul.clean > li {
   margin-bottom: 8px; background: var(--surface-2); font-size: 14px;
 }
 ul.clean > li .meta { color: var(--muted); font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; }
+ul.clean > li > div { overflow-wrap: anywhere; }
 
 /* ============ Trace ============ */
 .trace { list-style: none; }
@@ -372,16 +373,22 @@ ul.clean > li .meta { color: var(--muted); font-size: 12.5px; margin-top: 2px; o
 .trace .trace-tool { font-weight: 700; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
 .trace .trace-meta { color: var(--muted); font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; }
 
-/* ============ Chart ============ */
-.chart { width: 100%; height: auto; display: block; }
-.chart .bar-label { fill: var(--muted); font-size: 12px; }
-.chart .bar-value { fill: var(--text); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.chart .bar-track { fill: var(--surface-3); }
-.chart .bar-fill-cyan { fill: var(--cyan); }
-.chart .bar-fill-green { fill: var(--emerald); }
-.chart .bar-fill-amber { fill: var(--amber); }
-.chart .bar-fill-red { fill: var(--red); }
-.chart .bar-fill-grey { fill: var(--faint); }
+/* ============ Chart (HTML bars — labels stay real text at any width) ============ */
+.hbar { margin: 4px 0 2px; }
+.hbar-row { display: flex; align-items: center; gap: 10px; margin: 7px 0; font-size: 13px; }
+.hbar-label { flex: 0 0 148px; color: var(--muted); overflow-wrap: anywhere; }
+.hbar-track { flex: 1; min-width: 40px; height: 14px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.hbar-fill { display: block; height: 100%; min-width: 4px; border-radius: 3px; background: var(--cyan); }
+.hbar-fill.green { background: var(--emerald); }
+.hbar-fill.amber { background: var(--amber); }
+.hbar-fill.red { background: var(--red); }
+.hbar-fill.grey { background: var(--faint); }
+.hbar-value { flex: 0 0 34px; text-align: end; font-weight: 700; font-variant-numeric: tabular-nums; }
+.hbar-title { font-size: 14px; font-weight: 700; margin: 14px 0 2px; }
+@media (max-width: 640px) {
+  .hbar-label { flex-basis: 104px; font-size: 12.5px; }
+  .hbar-row { gap: 8px; }
+}
 
 /* ============ States ============ */
 .state-block { padding: 28px 16px; text-align: center; color: var(--muted); }
@@ -481,6 +488,25 @@ dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
   .metric .m-value { font-size: 24px; }
   .topbar { flex-wrap: wrap; }
 }
+/* Phase 5.1 mobile polish: tighter header on narrow Android widths,
+ * inputs at 16px on coarse pointers (no zoom-on-focus), tighter
+ * timeline/pipeline spacing. */
+@media (max-width: 480px) {
+  .topbar { gap: 6px; padding-inline: 10px; }
+  .topbar h1 { font-size: 16px; }
+  #topStatusText { display: none; }
+  .token-field input { width: 96px; }
+  #topKillBadge { font-size: 11px; padding-inline: 8px; }
+  .content { padding-inline: 12px; }
+}
+@media (pointer: coarse) {
+  input[type="text"], input[type="email"], input[type="password"], textarea, select { font-size: 16px; }
+}
+@media (max-width: 640px) {
+  .timeline li { padding-bottom: 12px; }
+  .pipeline li { padding-bottom: 14px; }
+  .pipeline li::before { top: 28px; }
+}
 </style>
 </head>
 <body>
@@ -541,6 +567,7 @@ dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
           <div class="metric"><div class="m-label">Approval menunggu</div><div class="m-value skeleton">0</div><div class="m-sub">Butuh keputusan manusia</div></div>
           <div class="metric"><div class="m-label">Retry</div><div class="m-value skeleton">0</div><div class="m-sub">Percobaan ulang transient</div></div>
         </div>
+        <p class="hint" id="metricsNote" style="margin: -8px 0 20px">Task dan aksi tool adalah entitas berbeda — satu task bisa menjalankan beberapa tool.</p>
 
         <div class="grid-2">
           <div class="card">
@@ -680,6 +707,7 @@ dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
                 <th scope="col">Aksi</th>
                 <th scope="col">Task</th>
                 <th scope="col">Detail</th>
+                <th scope="col">Rantai</th>
                 <th scope="col">Waktu</th>
               </tr></thead>
               <tbody id="auditTableBody"></tbody>
@@ -868,16 +896,40 @@ function relTime(iso) {
   return Math.floor(h / 24) + " hari lalu";
 }
 
+/* Phase 5.1 — effective status (mirror of effectiveStatusOf in
+ * src/lib/agent/stateMachine.ts). The API also returns effective_status per
+ * task; this is the client-side fallback when it is absent. */
+function effectiveStatusOf(task) {
+  if (!task) return "";
+  if (task.effective_status) return String(task.effective_status);
+  const st = String(task.status || "");
+  if (st !== "planned") return st === "awaiting_approval" ? "approved" : st;
+  const plan = task.plan || null;
+  const tools = plan && Array.isArray(plan.required_tools) ? plan.required_tools : [];
+  return tools.some((t) => /create|send|delete|update/i.test(String(t))) ? "needs_approval" : "planned";
+}
+const STATUS_LABELS = {
+  received: "Diterima", extracted: "Diekstrak", planned: "Direncanakan",
+  needs_approval: "Butuh approval", approved: "Disetujui — siap eksekusi",
+  awaiting_approval: "Disetujui — siap eksekusi",
+  needs_clarification: "Butuh klarifikasi", policy_denied: "Ditolak policy",
+  executed: "Dieksekusi — belum terverifikasi", verified: "Terverifikasi",
+  blocked: "Diblokir kill switch", failed: "Gagal",
+};
+
 function statusPill(status) {
   const s = String(status || "");
   const map = {
     verified: "green", executed: "green", READY: "green", approved: "green",
     awaiting_approval: "amber", NEEDS_CLARIFICATION: "amber", pending: "amber",
+    needs_approval: "amber", needs_clarification: "amber",
     blocked: "red", failed: "red", FAILED: "red", rejected: "red", expired: "red",
+    policy_denied: "red",
     received: "cyan", planned: "cyan", extracted: "cyan", READY: "green",
     CLASSIFYING: "cyan", EXTRACTING: "cyan", PLANNING: "cyan",
   };
-  return '<span class="pill ' + (map[s] || "") + '">' + escapeHtml(s) + "</span>";
+  const label = STATUS_LABELS[s] || s;
+  return '<span class="pill ' + (map[s] || "") + '" title="Status tersimpan: ' + escapeHtml(s) + '">' + escapeHtml(label) + "</span>";
 }
 
 /* ================= State blocks (Loading / Empty / Error) ================= */
@@ -948,10 +1000,19 @@ function renderSystemStatus() {
   const kb = $("topKillBadge");
   if (ks) {
     const on = ks.account || ks.execution;
-    kb.textContent = "Kill switch: " + (on ? (ks.account ? "AKTIF (account)" : "AKTIF") : "MATI");
+    // Phase 5.1: "MATI" is ambiguous (it can read as "the agent is dead").
+    // Say explicitly what the switch is and what it permits.
+    kb.textContent = "Kill switch: " + (on ? (ks.account ? "AKTIF (account)" : "AKTIF") : "NONAKTIF");
+    kb.title = on
+      ? "Kill switch AKTIF — task baru ditolak dan/atau efek samping diblokir. Bukan status kesehatan agen."
+      : "Kill switch NONAKTIF — task baru diterima, efek samping diizinkan (bila ada approval valid). Bukan status kesehatan agen.";
     kb.className = "badge " + (on ? "red" : "green");
   }
-  $("sideMode").textContent = "Mode: " + (state.mode || "…") + (state.killSwitch && state.killSwitch.admin_protected === false ? " · admin tanpa token" : "");
+  const auth = state.killSwitch && state.killSwitch.admin_auth;
+  $("sideMode").textContent = "Mode: " + (state.mode || "…")
+    + (auth === "unprotected_sandbox" ? " · admin TANPA TOKEN (demo — tanpa autentikasi)"
+      : auth === "live_requires_token" ? " · admin DIBLOKIR (live tanpa token)"
+      : auth === "token_configured" ? " · admin dilindungi token" : "");
 }
 
 /* ================= Component 2: MetricCard ================= */
@@ -964,8 +1025,8 @@ function renderMetrics() {
   }
   const cards = [
     { label: "Tasks diterima", value: m.tasks.received, sub: "Total task di D1", tone: "" },
-    { label: "Tasks selesai", value: m.tasks.completed, sub: "Status executed / verified", tone: "green" },
-    { label: "Aksi tak terverifikasi", value: m.unverified_actions, sub: "Butuh tindak lanjut", tone: m.unverified_actions > 0 ? "amber" : "" },
+    { label: "Tasks selesai", value: m.tasks.completed, sub: "Status executed / verified · dari " + m.tasks.received + " task", tone: "green" },
+    { label: "Aksi tak terverifikasi", value: m.unverified_actions, sub: "Tool executions, bukan task", tone: m.unverified_actions > 0 ? "amber" : "" },
     { label: "Penolakan keamanan", value: m.security_rejections, sub: "Policy / injeksi ditolak", tone: m.security_rejections > 0 ? "red" : "" },
     { label: "Approval menunggu", value: m.pending_approvals, sub: "Butuh keputusan manusia", tone: m.pending_approvals > 0 ? "amber" : "" },
     { label: "Retry", value: m.retries, sub: "Percobaan ulang transient", tone: "" },
@@ -973,6 +1034,14 @@ function renderMetrics() {
   grid.innerHTML = cards.map((c) =>
     '<div class="metric"><div class="m-label">' + escapeHtml(c.label) + '</div><div class="m-value ' + c.tone + '">' + Number(c.value || 0) + '</div><div class="m-sub">' + escapeHtml(c.sub) + "</div></div>"
   ).join("");
+  // Phase 5.1: tasks and tool executions are different entities with
+  // different denominators — state both totals so they are never compared
+  // as if they shared one.
+  const note = $("metricsNote");
+  if (note) {
+    note.textContent = (m.tasks.total || 0) + " task diterima · " + (m.actions.total || 0) + " eksekusi tool tercatat. "
+      + "Task dan aksi adalah entitas berbeda: satu task bisa menjalankan beberapa tool, jadi jumlah aksi tidak dibandingkan dengan jumlah task.";
+  }
   const awaiting = state.tasks.filter((t) => t.status === "awaiting_approval").length;
   const navT = $("navTaskCount");
   navT.hidden = awaiting === 0; navT.textContent = String(awaiting);
@@ -989,9 +1058,13 @@ function renderMetrics() {
  *  5 AUTONOMOUS PLANNING  -> transitions berisi PLANNING, atau plan_json ada
  *  6 POLICY CHECK         -> plan tersimpan DAN status task mencapai planned/awaiting_approval/
  *                            executed/verified/blocked (policy engine menggerbang execute;
- *                            hasil per-step terlihat di ExecutionTrace)
+ *                            hasil per-step terlihat di ExecutionTrace). Plan klarifikasi
+ *                            tidak masuk tahap ini (klarifikasi bukan policy review);
+ *                            status 'policy_denied' = ditolak policy.
  *  7 APPROVAL IF REQUIRED -> approval_requests terbaru: pending=menunggu, approved=selesai,
- *                            rejected/expired=ditolak; plan tanpa tool tulis = tidak diperlukan
+ *                            rejected/expired=ditolak; plan tanpa tool tulis = tidak diperlukan.
+ *                            Plan klarifikasi: tidak berlaku (butuh jawaban manusia,
+ *                            bukan approval).
  *  8 TOOL EXECUTION       -> tool_executions ada (status per-step: ok/error/timeout/skipped/blocked)
  *  9 INDEPENDENT VERIFICATION -> verification_results ada (VERIFIED / FAILED / UNVERIFIED)
  * 10 COMPLETION           -> task.status === 'verified' (executed = menunggu verifikasi)
@@ -1006,6 +1079,9 @@ function computePipeline(task, transitions, executions, verifications, approval)
   const ctx = task.context || null;
   const st = String(task.status || "");
   const quarantined = !!(ext && Array.isArray(ext.clarification_flags) && ext.clarification_flags.indexOf("security_quarantine") !== -1);
+  // Phase 5.1: a clarification plan never enters the policy/approval
+  // stages — clarification is not approval and not a policy review.
+  const clarificationPlan = !!(plan && plan.clarification_needed);
   const tools = plan && Array.isArray(plan.required_tools) ? plan.required_tools : [];
   const writeTools = tools.filter((t) => /create|send|delete|update/i.test(String(t)));
   const execOk = executions.filter((e) => e.status === "ok").length;
@@ -1021,15 +1097,24 @@ function computePipeline(task, transitions, executions, verifications, approval)
     { name: "TASK EXTRACTION", state: has("EXTRACTING") || ext ? "done" : (cls ? "current" : "pending"), label: "", detail: ext ? ("Tanggal " + escapeHtml(ext.date || "—") + " · jam " + escapeHtml(ext.time || "—") + (ext.duration_minutes != null ? " · " + escapeHtml(String(ext.duration_minutes)) + " mnt" : "")) : "Belum diekstrak" },
     { name: "CONTEXT RETRIEVAL", state: ctx ? "done" : (ext ? "current" : "pending"), label: "", detail: ctx ? ("Konteks dibangun" + (ctx.source ? " · sumber " + escapeHtml(ctx.source) : "")) : "Belum diambil" },
     { name: "AUTONOMOUS PLANNING", state: quarantined ? "attention" : (has("PLANNING") || plan ? "done" : (ext ? "current" : "pending")), label: "", detail: quarantined ? "Dikarantina — injeksi terdeteksi, plan menjadi klarifikasi tanpa tool." : (plan ? escapeHtml(plan.summary || "Plan dibuat") + (tools.length ? " · tools: <code>" + tools.map(escapeHtml).join(", ") + "</code>" : "") : "Belum direncanakan") },
-    { name: "POLICY CHECK", state: quarantined ? "attention" : (gated ? "done" : (plan ? "current" : "pending")), label: "", detail: quarantined ? "Policy menahan eksekusi — menunggu review manusia." : (gated ? "Plan lolos validasi dan masuk tahap bergerbang." : (plan ? "Plan tersimpan, menunggu masuk tahap bergerbang." : "Belum ada plan")) },
+    // Phase 5.1: a clarification is not a policy review. For a quarantined
+    // or clarification plan the hold is "needs human input", not a policy
+    // decision; for a policy-denied task the stage is blocked. A
+    // clarification plan never reaches the gated stage at all.
+    { name: "POLICY CHECK", state: st === "policy_denied" ? "blocked" : clarificationPlan ? "skipped" : quarantined ? "attention" : (gated ? "done" : (plan ? "current" : "pending")), label: "", detail: st === "policy_denied" ? "Ditolak policy — eksekusi ditolak (lihat jejak eksekusi)." : clarificationPlan ? "Tidak berlaku — plan klarifikasi tidak masuk tahap policy." : quarantined ? "Ditahan — menunggu review manusia karena klarifikasi, bukan karena policy." : (gated ? "Plan lolos validasi dan masuk tahap bergerbang." : (plan ? "Plan tersimpan, menunggu masuk tahap bergerbang." : "Belum ada plan")) },
     { name: "APPROVAL IF REQUIRED", state: "pending", label: "", detail: "" },
     { name: "TOOL EXECUTION", state: executions.length ? (execErr ? "blocked" : "done") : (approval && approval.status === "approved" ? "current" : "pending"), label: "", detail: executions.length ? (executions.length + " langkah · " + execOk + " ok" + (execErr ? " · " + execErr + " gagal" : "") + " · mode " + escapeHtml(executions[0].mode || "?")) : "Belum ada eksekusi" },
     { name: "INDEPENDENT VERIFICATION", state: verifications.length ? (verBad ? "blocked" : (verUn ? "attention" : "done")) : (executions.length ? "current" : "pending"), label: "", detail: verifications.length ? (verOk + " VERIFIED" + (verBad ? " · " + verBad + " FAILED" : "") + (verUn ? " · " + verUn + " UNVERIFIED" : "")) : "Belum ada verifikasi read-back" },
-    { name: "COMPLETION", state: st === "verified" ? "done" : (st === "executed" ? "current" : (st === "failed" || st === "blocked" ? "blocked" : "pending")), label: "", detail: st === "verified" ? "Semua efek samping terverifikasi." : (st === "executed" ? "Dieksekusi, menunggu verifikasi." : (st === "failed" ? "Agent gagal." : (st === "blocked" ? "Diblokir kill switch." : "Status task: " + st))) },
+    { name: "COMPLETION", state: st === "verified" ? "done" : (st === "executed" ? "current" : (st === "failed" || st === "blocked" || st === "policy_denied" ? "blocked" : st === "needs_clarification" ? "attention" : "pending")), label: "", detail: st === "verified" ? "Semua efek samping terverifikasi." : (st === "executed" ? "Dieksekusi, menunggu verifikasi." : (st === "failed" ? "Agent gagal." : (st === "blocked" ? "Diblokir kill switch." : (st === "policy_denied" ? "Ditolak policy." : (st === "needs_clarification" ? "Butuh klarifikasi manusia." : "Status task: " + st))))) },
   ];
   // Stage 7: approval — dihitung terpisah karena punya 3 hasil (tidak diperlukan / menunggu / selesai / ditolak).
+  // Phase 5.1: klarifikasi BUKAN approval. Plan klarifikasi (termasuk yang
+  // dikarantina) tidak pernah menampilkan "approval tidak diperlukan" —
+  // approval memang tidak berlaku di sini; yang dibutuhkan adalah jawaban
+  // manusia atas pertanyaan klarifikasi.
   const s7 = stages[6];
   if (!plan) { s7.state = "pending"; s7.detail = "Belum ada plan"; }
+  else if (clarificationPlan || quarantined) { s7.state = "skipped"; s7.detail = "Tidak berlaku — task butuh klarifikasi manusia, bukan approval."; }
   else if (writeTools.length === 0) { s7.state = "skipped"; s7.detail = "Tidak diperlukan — plan hanya berisi tool baca."; }
   else if (!approval) { s7.state = "pending"; s7.detail = "Belum ada permintaan approval untuk " + writeTools.length + " tool tulis."; }
   else if (approval.status === "pending") { s7.state = "current"; s7.detail = "Menunggu keputusan manusia · kedaluwarsa " + fmtTime(approval.expires_at); }
@@ -1055,7 +1140,8 @@ async function loadPipeline(taskId) {
   const task = state.tasks.find((t) => t.id === taskId);
   if (!task) { wrap.innerHTML = emptyBlock("✉", "Task tidak ditemukan", "Pilih task lain dari daftar."); return; }
   wrap.innerHTML = loadingBlock("Memuat alur agen…");
-  $("pipelineTaskBadge").textContent = task.status || "";
+  const effStatus = effectiveStatusOf(task);
+  $("pipelineTaskBadge").textContent = STATUS_LABELS[effStatus] || effStatus;
   $("pipelineTaskBadge").className = "badge " + (task.status === "verified" || task.status === "executed" ? "green" : task.status === "awaiting_approval" ? "amber" : task.status === "failed" || task.status === "blocked" ? "red" : "cyan");
   try {
     const [tr, ex, ap] = await Promise.all([
@@ -1073,34 +1159,36 @@ async function loadPipeline(taskId) {
   }
 }
 
-/* ================= Component 12: ReliabilityChart (SVG, data nyata) ================= */
-function barChartRows(title, items) {
-  // items: [{label, value, tone}]
+/* ================= Component 12: ReliabilityChart (HTML bars, data nyata) =================
+ * Phase 5.1: bars are HTML (not SVG) so labels stay real, readable text at
+ * any viewport width; counts come from /api/metrics by_status (full D1
+ * tables), never from the 50-row task list. Tasks and tool executions are
+ * different entities with different denominators — each chart states its
+ * own total. */
+function barChartRows(title, items, total) {
   const max = Math.max(1, ...items.map((i) => i.value));
-  const rowH = 26, top = 8, w = 560;
-  const h = top + items.length * rowH + 4;
-  let y = top;
-  const rows = items.map((it) => {
-    const bw = Math.max(it.value > 0 ? 4 : 0, Math.round((it.value / max) * 360));
-    const s = '<text class="bar-label" x="0" y="' + (y + 15) + '">' + escapeHtml(it.label) + '</text>' +
-      '<rect class="bar-track" x="150" y="' + (y + 3) + '" width="360" height="14" rx="3"/>' +
-      '<rect class="bar-fill-' + it.tone + '" x="150" y="' + (y + 3) + '" width="' + bw + '" height="14" rx="3"/>' +
-      '<text class="bar-value" x="518" y="' + (y + 15) + '">' + it.value + "</text>";
-    y += rowH;
-    return s;
-  }).join("");
-  return '<h3 style="font-size:14px;margin:14px 0 2px">' + escapeHtml(title) + '</h3>' +
-    '<svg class="chart" viewBox="0 0 ' + w + " " + h + '" role="img" aria-label="' + escapeHtml(title) + '">' + rows + "</svg>";
+  const rows = items.map((it) =>
+    '<div class="hbar-row"><span class="hbar-label">' + escapeHtml(it.label) + '</span>' +
+    '<span class="hbar-track"><span class="hbar-fill ' + it.tone + '" style="width:' + Math.max(it.value > 0 ? 2 : 0, Math.round((it.value / max) * 100)) + '%"></span></span>' +
+    '<span class="hbar-value">' + it.value + "</span></div>"
+  ).join("");
+  return '<div class="hbar"><div class="hbar-title">' + escapeHtml(title) + (total != null ? ' <span style="color:var(--muted);font-weight:600">(' + total + ")</span>" : "") + "</div>" + rows + "</div>";
 }
 function renderReliabilityChart() {
   const el = $("reliabilityChart");
   if (!state.tasks.length && !state.metrics) { el.innerHTML = loadingBlock("Memuat grafik…"); return; }
-  const order = ["received", "extracted", "planned", "awaiting_approval", "executed", "verified", "blocked", "failed"];
+  const m = state.metrics;
+  // Server-side counts (full tables). Fallback to the loaded task list only
+  // when metrics have not arrived yet.
+  const taskCounts = (m && m.tasks && m.tasks.by_status) || null;
+  const order = ["received", "extracted", "planned", "awaiting_approval", "needs_clarification", "policy_denied", "executed", "verified", "blocked", "failed"];
   const counts = {};
-  state.tasks.forEach((t) => { counts[t.status] = (counts[t.status] || 0) + 1; });
-  const tones = { received: "cyan", extracted: "cyan", planned: "cyan", awaiting_approval: "amber", executed: "green", verified: "green", blocked: "red", failed: "red" };
+  if (taskCounts) Object.assign(counts, taskCounts);
+  else state.tasks.forEach((t) => { counts[t.status] = (counts[t.status] || 0) + 1; });
+  const tones = { received: "cyan", extracted: "cyan", planned: "cyan", awaiting_approval: "amber", needs_clarification: "amber", policy_denied: "red", executed: "green", verified: "green", blocked: "red", failed: "red" };
   const taskRows = order.filter((s) => counts[s]).map((s) => ({ label: s, value: counts[s], tone: tones[s] }));
-  const a = state.metrics ? state.metrics.actions : { completed: 0, failed: 0, timeout: 0, skipped: 0, blocked: 0 };
+  const taskTotal = m && m.tasks ? m.tasks.total : state.tasks.length;
+  const a = m ? m.actions : { completed: 0, failed: 0, timeout: 0, skipped: 0, blocked: 0, total: 0 };
   const actionRows = [
     { label: "completed", value: a.completed, tone: "green" },
     { label: "failed", value: a.failed, tone: "red" },
@@ -1109,9 +1197,10 @@ function renderReliabilityChart() {
     { label: "blocked", value: a.blocked, tone: "red" },
   ];
   el.innerHTML =
-    (taskRows.length ? barChartRows("Task berdasarkan status (" + state.tasks.length + " task)", taskRows)
+    (taskRows.length ? barChartRows("Task berdasarkan status — satuan: task", taskRows, taskTotal)
       : emptyBlock("▦", "Belum ada task", "Ingest email pertama untuk melihat distribusi status.")) +
-    barChartRows("Aksi berdasarkan hasil", actionRows);
+    barChartRows("Tool executions berdasarkan hasil — satuan: aksi", actionRows, a.total) +
+    '<p class="hint">Task dan aksi adalah entitas berbeda: satu task bisa menjalankan beberapa tool, jadi ' + taskTotal + " task dan " + (a.total || 0) + " aksi tidak dibandingkan satu sama lain.</p>";
 }
 
 /* ================= Component 4: ActivityTimeline ================= */
@@ -1134,6 +1223,25 @@ function renderActivityTimeline() {
   }).join("");
 }
 
+/* Audit verification status (Phase 5.1): legacy rows are counted, NEVER
+ * verified. Statuses: VERIFIED (chain intact, no legacy), LEGACY /
+ * NOT VERIFIED (chain intact but legacy rows exist), INTEGRITY FAILURE
+ * (hash/sequence/link problem), VERIFICATION UNAVAILABLE (no data). */
+function auditStatusHtml(v) {
+  if (!v) return "…";
+  if (v.status === "integrity_failure") {
+    return '<span class="pill red">INTEGRITY FAILURE</span> ' + escapeHtml((v.issues || []).join("; "));
+  }
+  if (v.status === "verified_with_legacy") {
+    return '<span class="pill amber">TERVERIFIKASI + LEGACY</span> ' + v.checked + " event terverifikasi rantai hash; "
+      + (v.legacy_count || 0) + " entri lama (sebelum rantai hash) TIDAK terverifikasi — dihitung, bukan diverifikasi.";
+  }
+  if (v.status === "verified") {
+    return '<span class="pill green">TERVERIFIKASI</span> ' + v.checked + " event dicek, 0 legacy, 0 masalah.";
+  }
+  return '<span class="pill grey">VERIFICATION UNAVAILABLE</span>';
+}
+
 /* ================= Security summary (overview) ================= */
 function renderSecuritySummary() {
   const el = $("securitySummary");
@@ -1143,8 +1251,8 @@ function renderSecuritySummary() {
   const evs = state.secEvents.slice(0, 3);
   el.innerHTML =
     '<ul class="clean">' +
-    '<li><b>Kill switch</b> — ' + (ks ? ((ks.account ? "account AKTIF" : "account mati") + " · " + (ks.execution ? "execution AKTIF" : "execution mati") + (ks.admin_protected === false ? ' · <span class="pill amber">admin tanpa token</span>' : "")) : "…") + "</li>" +
-    '<li><b>Rantai audit</b> — ' + (v ? (v.verified ? '<span class="pill green">TERVERIFIKASI</span> ' + v.checked + " dicek, " + (v.legacy_count || 0) + " legacy" : '<span class="pill red">BERMASALAH</span> ' + escapeHtml((v.issues || []).join(", "))) : "…") + "</li>" +
+    '<li><b>Kill switch</b> — ' + (ks ? ((ks.account ? "account AKTIF" : "account nonaktif") + " · " + (ks.execution ? "execution AKTIF" : "execution nonaktif") + (ks.admin_protected === false ? ' · <span class="pill amber">admin tanpa token</span>' : "")) : "…") + "</li>" +
+    '<li><b>Rantai audit</b> — ' + auditStatusHtml(v) + "</li>" +
     '<li><b>Security events</b> — ' + (m ? m.security_events + " total" : "…") + (evs.length ? "<div class=\"meta\">Terbaru: " + evs.map((e) => escapeHtml(e.event_type || "") + " (" + escapeHtml(e.severity || "") + ")").join(" · ") + "</div>" : "") + "</li>" +
     '<li><b>Approval menunggu</b> — ' + (m ? m.pending_approvals : "…") + "</li>" +
     "</ul>";
@@ -1164,10 +1272,14 @@ function renderTaskTable() {
   st.innerHTML = "";
   body.innerHTML = tasks.map((t) => {
     const cat = t.classification && t.classification.category ? t.classification.category : "—";
+    // Phase 5.1: the table shows the EFFECTIVE status (e.g. a 'planned'
+    // task with write tools and no approval reads "Butuh approval"), while
+    // the stored status stays visible as a tooltip + in the detail dialog.
+    const eff = effectiveStatusOf(t);
     return '<tr class="clickable" data-task-id="' + escapeHtml(t.id) + '" tabindex="0">' +
       '<th scope="row"><div class="cell-main">' + escapeHtml(t.subject || "(tanpa subject)") + '</div><div class="cell-sub">' + escapeHtml(t.from || "") + ' · <code>' + escapeHtml(t.id) + "</code></div></th>" +
       '<td data-label="Kategori">' + escapeHtml(cat) + "</td>" +
-      '<td data-label="Status">' + statusPill(t.status) + "</td>" +
+      '<td data-label="Status">' + statusPill(eff) + (eff !== t.status ? '<div class="cell-sub">tersimpan: ' + escapeHtml(String(t.status)) + "</div>" : "") + "</td>" +
       '<td data-label="Diperbarui">' + escapeHtml(fmtTime(t.updated_at || t.created_at)) + '<div class="cell-sub">' + escapeHtml(relTime(t.updated_at || t.created_at)) + "</div></td>" +
       "</tr>";
   }).join("");
@@ -1195,22 +1307,53 @@ function renderAuditTable() {
     '<th scope="row">' + escapeHtml(en.action || "") + "</th>" +
     '<td data-label="Task"><code>' + escapeHtml(en.task_id || "—") + "</code></td>" +
     '<td data-label="Detail">' + escapeHtml(en.detail || "") + "</td>" +
+    // Phase 5.1: per-row chain status — legacy rows (seq null) are NEVER
+    // shown as verified.
+    '<td data-label="Rantai">' + (en.seq != null ? '<span class="pill green">Terverifikasi</span>' : '<span class="pill amber">Legacy</span>') + "</td>" +
     '<td data-label="Waktu">' + escapeHtml(fmtTime(en.created_at)) + "</td>" +
     "</tr>"
   ).join("");
 }
 
-/* ================= Component 9: KillSwitchPanel ================= */
+/* ================= Component 9: KillSwitchPanel =================
+ * Phase 5.1: the meaning must be unambiguous. Each scope states what it
+ * blocks and what it still permits, who changed it last and when, and the
+ * admin-auth posture. Kill-switch inactivity is NOT agent health — the
+ * top status indicator ("Sistem sehat") stays separate. */
+function ksScopeMeaning(scope, on) {
+  if (scope === "execution") {
+    return on
+      ? "Efek samping baru DIBLOKIR — tidak ada calendar event / draft baru. Task baru tetap diterima."
+      : "Efek samping diizinkan (bila ada approval valid).";
+  }
+  return on
+    ? "Task baru DITOLAK — ingest dan agent-run mengembalikan 503."
+    : "Task baru diterima.";
+}
+function ksLastChange(detail) {
+  if (!detail || !detail.updated_at) return "Belum pernah diubah.";
+  return "Terakhir diubah: " + fmtTime(detail.updated_at)
+    + (detail.actor ? " oleh " + escapeHtml(detail.actor) : "")
+    + (detail.reason ? " — " + escapeHtml(detail.reason) : "");
+}
 function renderKillSwitchPanel() {
   const el = $("killSwitchPanel");
   const ks = state.killSwitch;
   if (!ks) { el.innerHTML = loadingBlock("Memuat kill switch…"); return; }
+  const detail = ks.scopes || {};
   const scopeCard = (scope, title, desc, on) =>
-    '<div class="ks-scope' + (on ? " on" : "") + '"><h3>' + title + ' ' + (on ? '<span class="pill red">AKTIF</span>' : '<span class="pill green">MATI</span>') + "</h3><p>" + desc + "</p>" +
+    '<div class="ks-scope' + (on ? " on" : "") + '"><h3>' + title + ' ' + (on ? '<span class="pill red">AKTIF</span>' : '<span class="pill green">NONAKTIF</span>') + "</h3><p>" + desc + "</p>" +
+    '<p style="font-size:12.5px;color:var(--faint)">' + ksLastChange(detail[scope]) + "</p>" +
     '<button type="button" class="btn ' + (on ? "primary" : "danger") + '" data-ks-scope="' + scope + '" data-ks-target="' + (on ? "0" : "1") + '">' + (on ? "Matikan" : "Aktifkan") + "</button></div>";
-  el.innerHTML = '<div class="ks-grid">' +
-    scopeCard("execution", "Execution scope", "Memblokir efek samping baru. Dicek ulang sebelum setiap langkah tulis.", ks.execution) +
-    scopeCard("account", "Account scope", "Menghentikan eksekusi task baru (ingest dan agent-run ditolak).", ks.account) +
+  const auth = ks.admin_auth;
+  const authCallout = auth === "token_configured"
+    ? '<div class="callout green"><b>Admin dilindungi token.</b> Perubahan kill switch memakai Token admin.</div>'
+    : auth === "live_requires_token"
+      ? '<div class="callout red"><b>Mode LIVE tanpa ADMIN_TOKEN — operasi admin DIBLOKIR.</b> Set ADMIN_TOKEN sebagai secret Worker untuk mengaktifkan kill switch.</div>'
+      : '<div class="callout amber"><b>Mode sandbox TANPA TOKEN — operasi admin berjalan tanpa autentikasi.</b> Ini hanya untuk demo; jangan jadikan produksi. Set ADMIN_TOKEN untuk menutup celah ini.</div>';
+  el.innerHTML = authCallout + '<div class="ks-grid">' +
+    scopeCard("execution", "Execution scope", ksScopeMeaning("execution", ks.execution), ks.execution) +
+    scopeCard("account", "Account scope", ksScopeMeaning("account", ks.account), ks.account) +
     "</div>";
   const badge = $("ksAdminBadge");
   badge.textContent = ks.admin_protected ? "Admin: dilindungi token" : "Admin: TANPA TOKEN";
@@ -1264,9 +1407,14 @@ function renderAuditVerify() {
   const el = $("auditVerifyBox");
   const v = state.auditVerify;
   if (!v) { el.innerHTML = loadingBlock("Memuat hasil verifikasi…"); return; }
-  el.innerHTML = v.verified
-    ? '<div class="callout green"><b>Rantai audit terverifikasi.</b> ' + v.checked + " event dicek, " + (v.legacy_count || 0) + " entri legacy (sebelum rantai hash) dihitung bukan diverifikasi, 0 masalah.</div>"
-    : '<div class="callout red"><b>Rantai audit bermasalah.</b> ' + escapeHtml((v.issues || []).join("; ")) + "</div>";
+  if (v.status === "integrity_failure") {
+    el.innerHTML = '<div class="callout red"><b>INTEGRITY FAILURE — rantai audit bermasalah.</b> ' + escapeHtml((v.issues || []).join("; ")) + "</div>";
+  } else if (v.status === "verified_with_legacy") {
+    el.innerHTML = '<div class="callout amber"><b>Rantai audit terverifikasi — dengan entri legacy.</b> ' + v.checked + " event dicek dan terverifikasi rantai hash (SHA-256). "
+      + (v.legacy_count || 0) + " entri lama (sebelum rantai hash, seq kosong) <b>tidak terverifikasi</b> — dihitung, bukan diverifikasi. Riwayat lama dipertahankan apa adanya, tidak ditulis ulang.</div>";
+  } else {
+    el.innerHTML = '<div class="callout green"><b>Rantai audit terverifikasi.</b> ' + v.checked + " event dicek, " + (v.legacy_count || 0) + " entri legacy, 0 masalah.</div>";
+  }
 }
 
 /* ================= Component 10: ExecutionTrace + 7: ApprovalCard ================= */
@@ -1326,8 +1474,8 @@ async function openTaskDetail(taskId) {
     const quarantined = !!(ext && Array.isArray(ext.clarification_flags) && ext.clarification_flags.indexOf("security_quarantine") !== -1);
     body.innerHTML =
       (quarantined ? '<div class="callout red"><b>Karantina keamanan.</b> Email ini mengandung konten yang terdeteksi sebagai injeksi instruksi. Tidak ada tool yang dijalankan — review manual diperlukan.</div>' : "") +
-      '<h3 style="font-size:16px;margin-bottom:6px">' + escapeHtml(task.subject || "(tanpa subject)") + " " + statusPill(task.status) + "</h3>" +
-      '<p style="color:var(--muted);font-size:13px">Dari ' + escapeHtml(task.from || "") + " · " + escapeHtml(fmtTime(task.created_at)) + ' · ID <code>' + escapeHtml(task.id) + "</code></p>" +
+      '<h3 style="font-size:16px;margin-bottom:6px">' + escapeHtml(task.subject || "(tanpa subject)") + " " + statusPill(effectiveStatusOf(task)) + "</h3>" +
+      '<p style="color:var(--muted);font-size:13px">Dari ' + escapeHtml(task.from || "") + " · " + escapeHtml(fmtTime(task.created_at)) + ' · ID <code>' + escapeHtml(task.id) + "</code>" + (effectiveStatusOf(task) !== task.status ? " · status tersimpan: <code>" + escapeHtml(String(task.status)) + "</code>" : "") + "</p>" +
       '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0">' +
       "<div><b>Kategori</b><br>" + escapeHtml(cls ? (cls.category || "—") + " (" + (cls.confidence != null ? cls.confidence : "?") + ")" : "—") + "</div>" +
       "<div><b>Tanggal</b><br>" + escapeHtml(ext ? (ext.date || "—") + " " + (ext.time || "") : "—") + "</div>" +
@@ -1426,7 +1574,7 @@ function populatePipelineSelect() {
   const sel = $("pipelineTaskSelect");
   const prev = sel.value || state.pipelineTaskId;
   sel.innerHTML = state.tasks.slice(0, 20).map((t) =>
-    '<option value="' + escapeHtml(t.id) + '">' + escapeHtml((t.subject || "(tanpa subject)") + " — " + t.status) + "</option>"
+    '<option value="' + escapeHtml(t.id) + '">' + escapeHtml((t.subject || "(tanpa subject)") + " — " + (STATUS_LABELS[effectiveStatusOf(t)] || effectiveStatusOf(t))) + "</option>"
   ).join("");
   if (!state.tasks.length) { sel.innerHTML = '<option value="">(belum ada task)</option>'; return; }
   if (prev && state.tasks.some((t) => t.id === prev)) { sel.value = prev; state.pipelineTaskId = prev; }

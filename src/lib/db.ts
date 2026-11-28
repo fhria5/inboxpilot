@@ -2,6 +2,7 @@
 import type { TaskRow } from '../types';
 import { computeEventHash } from './security/audit-chain.ts';
 import { redactSecrets } from './security/redact.ts';
+import { effectiveStatusOf } from './agent/stateMachine.ts';
 
 export function nowIso(): string {
   return new Date().toISOString();
@@ -126,6 +127,11 @@ export function publicTask(row: TaskRow): Record<string, unknown> {
     subject: row.subject,
     from: row.sender,
     status: row.status,
+    // Derived display status (Phase 5.1): 'planned' + write tools and no
+    // approval reads as 'needs_approval'; 'awaiting_approval' reads as
+    // 'approved' (the stored name is backwards — approval already
+    // happened). The persisted `status` stays the source of truth.
+    effective_status: effectiveStatusOf(row),
     extraction: row.extraction_json ? safeJson(row.extraction_json) : null,
     plan: row.plan_json ? safeJson(row.plan_json) : null,
     classification: row.classification_json ? safeJson(row.classification_json) : null,

@@ -4,8 +4,30 @@ import { nowIso } from '../db.ts';
 import { redactSecrets } from './redact.ts';
 
 export interface Metrics {
-  tasks: { received: number; completed: number; failed: number; blocked: number };
-  actions: { completed: number; failed: number; timeout: number; skipped: number; blocked: number };
+  tasks: {
+    received: number;
+    completed: number;
+    failed: number;
+    blocked: number;
+    /** Total tasks in D1 (denominator for the task counts). */
+    total: number;
+    /** Full-table counts per persisted status — the dashboard chart must
+     *  use these, not the 50-row task list, so the numbers always match. */
+    by_status: Record<string, number>;
+  };
+  actions: {
+    completed: number;
+    failed: number;
+    timeout: number;
+    skipped: number;
+    blocked: number;
+    /** Total tool executions in D1 (denominator for the action counts).
+     *  Tasks and actions are different entities: one task can run several
+     *  tools, so these totals must never be compared as if they shared a
+     *  denominator with the task counts. */
+    total: number;
+    by_status: Record<string, number>;
+  };
   unverified_actions: number;
   retries: number;
   security_rejections: number;
@@ -87,12 +109,19 @@ export async function collectMetrics(db: D1Database): Promise<Metrics> {
     .bind('kill_switch')
     .first<{ value: string }>();
   const count = (rows: Array<{ status: string }>, s: string) => rows.filter((r) => r.status === s).length;
+  const byStatus = (rows: Array<{ status: string }>): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const r of rows) out[r.status] = (out[r.status] ?? 0) + 1;
+    return out;
+  };
   return {
     tasks: {
       received: tasks.length,
       completed: count(tasks, 'verified') + count(tasks, 'executed'),
       failed: count(tasks, 'failed'),
       blocked: count(tasks, 'blocked'),
+      total: tasks.length,
+      by_status: byStatus(tasks),
     },
     actions: {
       completed: count(executions, 'ok'),
@@ -100,6 +129,8 @@ export async function collectMetrics(db: D1Database): Promise<Metrics> {
       timeout: count(executions, 'timeout'),
       skipped: count(executions, 'skipped'),
       blocked: count(executions, 'blocked'),
+      total: executions.length,
+      by_status: byStatus(executions),
     },
     unverified_actions: verifications.filter((v) => v.status === 'UNVERIFIED').length,
     retries: await getCounter(db, 'retries'),

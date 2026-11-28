@@ -338,6 +338,112 @@ tests, never in production.
 - **`dialog`**: I used the native `<dialog>` with `showModal()` and `closedby="any"` for confirmations and task detail, with no `role="dialog"` or manual focus trap ("DON'T add `role=\"dialog\"`, `aria-modal`, a focus trap, `inert` toggling or an `Esc` handler").
 - **`form-factor-adaptation`**: I sized controls to 44px on coarse pointers and kept content clear of system UI with safe-area insets ("Make every control at least 24×24 CSS pixels (WCAG 2.5.8), and at least 44×44 on touch screens").
 
+## Phase 5.1 — Dashboard Audit & Operational Consistency Patch
+
+Audit + targeted patch, not a redesign: same theme, layout, navigation,
+and architecture. Five real inconsistencies found against live D1 data
+and fixed; nothing working was removed.
+
+### 1. Admin authentication — the `admin_unprotected` root cause
+`requireAdmin` returned `{ ok: true, unprotected: true }` whenever
+`ADMIN_TOKEN` was not configured, so the kill-switch mutation was
+unauthenticated — and approve / reject / approval-requests / recover /
+execute had **no server-side authentication at all**, only a same-origin
+check (proves origin, not identity; non-browser clients do not send it).
+New `src/lib/security/admin.ts` (`requireAdminAuth`, mode-aware):
+- `ADMIN_TOKEN` set → `Bearer` / `X-Admin-Token` must match; missing or
+  wrong → **401**.
+- No token + **sandbox** → allowed but flagged
+  `admin_auth: 'unprotected_sandbox'`; every such call logs an
+  `admin_unprotected` security event and the response says so explicitly,
+  so the demo E2E keeps working while the insecurity stays visible.
+- No token + **live** → **401** "admin token required in live mode".
+  Sandbox can never silently become production.
+Reads, ingest, extract, plan, and agent-run stay ungated (agent pipeline,
+not admin ops — documented in code). The dashboard warning is kept until
+`ADMIN_TOKEN` is genuinely configured and verified. The dashboard sends
+the token from its memory-only admin-token field when present.
+
+### 2. Task state consistency
+A task could show completed stages + "needs clarification" + "policy
+review required" + "approval not required" while its stored status was
+`received`. Root causes: the agent-run NEEDS_CLARIFICATION path called
+`saveAgentResult(..., 'received')`; the agent-run catch recorded the
+FAILED transition but never updated `tasks.status`; policy denial had no
+persisted state; `awaiting_approval` is set *after* approval (it means
+"approved, waiting for execution", which reads backwards).
+Fixes: new persisted statuses `needs_clarification` and
+`policy_denied`; `TASK_STATUS_TRANSITIONS` + `canSetTaskStatus`
+validation enforced in `saveAgentResult` and the manager (illegal
+transitions throw); `effectiveStatusOf` derivation served by the API
+(`effective_status` on every task): `planned` + write tools + no approval
+→ `needs_approval` (display-only); `awaiting_approval` → `approved`
+("Disetujui — siap eksekusi"). Clarification ≠ approval ≠ policy denial,
+documented in `src/lib/agent/stateMachine.ts` with the full semantics of
+RECEIVED → … → VERIFIED / FAILED. Note: the 4 pre-5.1 clarification
+tasks in live D1 still carry stored status `received` (history is not
+rewritten); new clarification runs persist `needs_clarification`
+(verified live).
+
+### 3. Metrics — tasks vs actions are different entities
+12 tasks vs 15 completed + 3 skipped + 3 blocked actions looked
+contradictory because the numbers share no denominator: tasks come from
+the `tasks` table, actions from `tool_executions`. `collectMetrics` now
+returns `tasks.total` / `tasks.by_status` and `actions.total` /
+`actions.by_status` from separate full-table queries (the reliability
+chart previously counted from the 50-row task list); the dashboard shows
+explicit denominators and the note: "Task dan aksi adalah entitas
+berbeda: satu task bisa menjalankan beberapa tool, jadi jumlah aksi tidak
+dibandingkan dengan jumlah task." Live after 5.1: 14 tasks
+(executed 2, planned 1, received 4, verified 7) and 27 actions
+(ok 19, blocked 4, skipped 4).
+
+### 4. Audit legacy clarity
+`verifyAuditChain` returned `verified: true` even with 52 legacy rows
+(counted, not verified) and the UI showed green without the caveat.
+Now it returns a `status` enum: `verified` / `verified_with_legacy` /
+`integrity_failure` (plus `verified: false` on failure). Legacy rows
+(seq `NULL`, written before the hash chain) are never silently verified;
+the audit table gains a "Rantai" column per row (Terverifikasi / Legacy);
+the UI renders "TERVERIFIKASI + LEGACY" with the explanation, and
+"INTEGRITY FAILURE" distinctly on tampering. Live: `verified_with_legacy`,
+checked 57, legacy 52, issues `[]`. History is preserved, never rewritten.
+
+### 5. Kill switch terminology
+"Kill switch: MATI" was ambiguous (reads as "the agent is dead"). Now:
+"Kill switch: NONAKTIF / AKTIF", per scope, with what each scope blocks
+and still permits, who changed it last and when, and the admin-auth
+posture. `GET /api/admin/kill-switch` returns per-scope
+`{ enabled, actor, reason, updated_at }` + `mode` + `admin_auth`.
+Kill-switch inactivity is never confused with agent health (the "Sistem
+sehat" indicator stays separate).
+
+### 6. Mobile polish
+Tighter topbar ≤480px, 16px inputs on coarse pointers (no zoom-on-focus),
+tighter timeline/pipeline spacing ≤640px, `overflow-wrap: anywhere` on
+table cells and security-event cards, reliability chart changed from SVG
+bars to HTML bars (labels stay real readable text at any width).
+Verified in headless Chromium against the live-deployed dashboard with
+live API data: **360px and 390×844 — zero horizontal overflow, zero
+overflowing elements** (the sandbox egress proxy blocks Chromium's
+direct tunnel, so API calls were fulfilled with live data fetched via
+curl — layout, CSS, and JS are the real deployed files).
+
+### Tests
+`npm test`: **74/74 pass** (61 existing + 13 new in
+`test/audit51.test.mjs`), `tsc --noEmit` clean. New tests cover: missing
+and invalid admin credentials rejected (both modes), protected kill
+switch and approval operations, correct state after clarification /
+policy denial / approval requirement, no completion before verification,
+separate task/action metric queries, legacy rows not counted as
+verified, integrity failure visible, kill-switch state matching the
+persisted backend, dashboard handling empty data safely. Live E2E in
+sandbox after deploy: ingest → agent-run (READY, Gemini) → approve
+(`admin_auth: unprotected_sandbox`) → execute (completed, 3/3 steps
+VERIFIED) → verify (`verified: true`, status `verified`); a second run
+with a conflicting slot correctly blocked the write and verified only
+what landed; a vague email correctly persisted `needs_clarification`.
+
 ## Security bonus (+4, per Agentware brief)
 
 - **Guardrails** — allowlist of exactly 3 tools; injected email text is data,

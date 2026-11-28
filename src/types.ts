@@ -7,7 +7,9 @@ export type TaskStatus =
   | 'executed'
   | 'verified'
   | 'blocked'
-  | 'failed';
+  | 'failed'
+  | 'needs_clarification'
+  | 'policy_denied';
 
 export interface TaskRow {
   id: string;

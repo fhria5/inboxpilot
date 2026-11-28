@@ -8,6 +8,7 @@
 // overall execution deadline.
 import { audit, updateTask } from '../db.ts';
 import { killSwitchOn } from '../safety.ts';
+import { canSetTaskStatus } from '../agent/stateMachine.ts';
 import { evaluatePolicy } from '../security/policy.ts';
 import { classifyRetry, backoffDelayMs, MAX_ATTEMPTS_DEFAULT, MAX_OVERALL_MS_DEFAULT, BACKOFF_BASE_MS } from '../security/retry.ts';
 import { isExecutionBlocked } from '../security/killswitch.ts';
@@ -37,6 +38,7 @@ import {
   type IdempotencyRecord,
 } from './idempotency.ts';
 import {
+  listExecutionErrors,
   listToolExecutions,
   recordExecutionError,
   recordToolExecution,
@@ -678,6 +680,13 @@ export async function executeApprovedPlan(
 ): Promise<ExecutionReport> {
   const db = env.DB;
   if (await killSwitchOn(db)) {
+    // Policy denial, not a generic failure: the task was refused by the
+    // policy engine (kill switch), so persist 'policy_denied' — never
+    // conflate it with 'failed' or with human approval.
+    if (canSetTaskStatus(task.status, 'policy_denied')) {
+      await updateTask(db, task.id, { status: 'policy_denied' });
+      await audit(db, task.id, 'policy_denied', 'kill switch active at execution time');
+    }
     return {
       task_id: task.id,
       mode: getExecutionMode(env),
@@ -730,6 +739,7 @@ export async function executeApprovedPlan(
     input.kind === 'structured'
       ? materializeStructuredPlan(input.plan, input.extraction, { subject: task.subject, sender: task.sender, timezone })
       : normalizeLegacyPlan(input.plan, task, timezone);
+  const runStartedAt = new Date().toISOString();
   const report = await executeActions(env, task.id, actions, { ...options, approval: { valid: true } });
   if (report.overall === 'completed') {
     await updateTask(db, task.id, { status: 'verified' });
@@ -742,8 +752,17 @@ export async function executeApprovedPlan(
     await updateTask(db, task.id, { status: 'executed' });
     await audit(db, task.id, 'executed', `mode=${report.mode} dry_run=true tools=${report.steps.map((s) => s.tool).join(',')}`);
   } else {
-    await updateTask(db, task.id, { status: 'failed' });
-    await audit(db, task.id, 'execution_failed', `mode=${report.mode} steps=${report.steps.map((s) => `${s.tool}:${s.status}:${s.error ?? ''}`).join(' | ')}`);
+    // Failed: distinguish a policy denial (every step refused by the
+    // policy engine, e.g. kill switch flipped mid-run) from a generic
+    // execution failure. Only errors recorded during THIS run count, so
+    // an old denial cannot mislabel a new failure. A policy-denied task
+    // is 'policy_denied', not 'failed' — different states, different
+    // remedies.
+    const errors = await listExecutionErrors(db, task.id);
+    const policyDenied = errors.some((e) => e.error_code === 'policy_denied' && (e.created_at ?? '') >= runStartedAt);
+    const nextStatus = policyDenied && canSetTaskStatus(task.status, 'policy_denied') ? 'policy_denied' : 'failed';
+    await updateTask(db, task.id, { status: nextStatus });
+    await audit(db, task.id, nextStatus === 'policy_denied' ? 'policy_denied' : 'execution_failed', `mode=${report.mode} steps=${report.steps.map((s) => `${s.tool}:${s.status}:${s.error ?? ''}`).join(' | ')}`);
   }
   return report;
 }

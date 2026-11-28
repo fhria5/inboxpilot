@@ -1,6 +1,7 @@
 // D1 repository for the Agent Core: all task/transition SQL lives here.
 import type { Phase2State } from './schemas.ts';
 import { nowIso } from '../db.ts';
+import { canSetTaskStatus } from './stateMachine.ts';
 
 export interface TransitionRow {
   id: number;
@@ -49,6 +50,13 @@ export async function saveAgentResult(
   context: unknown,
   status: string,
 ): Promise<void> {
+  // Phase 5.1: the persisted status must agree with the agent state.
+  // An illegal transition here is a bug — refuse it loudly instead of
+  // persisting a status the dashboard cannot explain.
+  const current = await db.prepare('SELECT status FROM tasks WHERE id = ?').bind(taskId).first<{ status: string }>();
+  if (current && !canSetTaskStatus(current.status, status)) {
+    throw new Error(`illegal task status transition ${current.status} -> ${status}`);
+  }
   await db
     .prepare(
       'UPDATE tasks SET classification_json = ?, extraction_json = ?, plan_json = ?, context_json = ?, status = ?, updated_at = ? WHERE id = ?',

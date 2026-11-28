@@ -63,7 +63,15 @@ export interface AuditChainRow {
 }
 
 export interface AuditVerification {
+  /** Chain integrity over the chained scope only (legacy rows excluded). */
   verified: boolean;
+  /** 'verified' — no issues and no legacy rows.
+   *  'verified_with_legacy' — chain intact, but legacy rows exist: they
+   *  are counted, NEVER verified. A legacy row must never make the UI
+   *  green without the legacy caveat.
+   *  'integrity_failure' — a hash mismatch, broken link, or missing
+   *  sequence was found in the chained scope. */
+  status: 'verified' | 'verified_with_legacy' | 'integrity_failure';
   checked: number;
   legacy_count: number;
   issues: string[];
@@ -112,5 +120,11 @@ export async function verifyAuditChain(db: D1Database): Promise<AuditVerificatio
       issues.push(`hash_mismatch: seq ${row.seq} event_hash does not match recomputed hash`);
     }
   }
-  return { verified: issues.length === 0, checked: chained.length, legacy_count: legacy.length, issues };
+  return {
+    verified: issues.length === 0,
+    status: issues.length > 0 ? 'integrity_failure' : legacy.length > 0 ? 'verified_with_legacy' : 'verified',
+    checked: chained.length,
+    legacy_count: legacy.length,
+    issues,
+  };
 }

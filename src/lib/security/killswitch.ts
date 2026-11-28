@@ -8,8 +8,10 @@
 // Nothing can reverse a side effect that already completed externally.
 // Admin mutation requires ADMIN_TOKEN (Worker secret) when configured:
 // Authorization: Bearer <token> (or X-Admin-Token). Without a token the
-// endpoint still works but logs a security event — an intentionally
-// documented insecure default for single-user demo deployments.
+// endpoint still works in SANDBOX mode only, and every such call logs an
+// `admin_unprotected` security event (see security/admin.ts); in LIVE mode
+// without a token admin operations are refused outright, so sandbox can
+// never silently become production.
 import { nowIso, audit } from '../db.ts';
 import { setKillSwitch } from '../safety.ts';
 
@@ -22,7 +24,14 @@ export interface KillSwitchState {
 }
 
 function stateRow(db: D1Database, scope: string) {
-  return db.prepare('SELECT * FROM kill_switch_state WHERE scope = ?').bind(scope).first<{ scope: string; enabled: number }>();
+  return db.prepare('SELECT * FROM kill_switch_state WHERE scope = ?').bind(scope).first<{
+    scope: string;
+    enabled: number;
+    actor: string | null;
+    reason: string | null;
+    created_at: string | null;
+    updated_at: string | null;
+  }>();
 }
 
 export async function getKillSwitchState(db: D1Database): Promise<{ account: boolean; execution: boolean }> {
@@ -33,6 +42,38 @@ export async function getKillSwitchState(db: D1Database): Promise<{ account: boo
   return {
     account: account?.enabled === 1,
     execution: execution?.enabled === 1 || legacy?.value === '1',
+  };
+}
+
+export interface KillSwitchScopeDetail {
+  enabled: boolean;
+  actor: string | null;
+  reason: string | null;
+  /** Last state change (updated_at); null when the scope was never set. */
+  updated_at: string | null;
+}
+
+/** Per-scope persisted state, including who changed it last and when.
+ *  A scope with no row has never been set (defaults to disabled). */
+export async function getKillSwitchDetail(
+  db: D1Database,
+): Promise<{ account: KillSwitchScopeDetail; execution: KillSwitchScopeDetail }> {
+  const account = await stateRow(db, 'account');
+  const execution = await stateRow(db, 'execution');
+  const legacy = await db.prepare('SELECT value FROM settings WHERE key = ?').bind('kill_switch').first<{ value: string }>();
+  return {
+    account: {
+      enabled: account?.enabled === 1,
+      actor: account?.actor ?? null,
+      reason: account?.reason ?? null,
+      updated_at: account?.updated_at ?? null,
+    },
+    execution: {
+      enabled: execution?.enabled === 1 || legacy?.value === '1',
+      actor: execution?.actor ?? null,
+      reason: execution?.reason ?? null,
+      updated_at: execution?.updated_at ?? null,
+    },
   };
 }
 
@@ -153,21 +194,12 @@ export async function setKillSwitchState(
   return { scope, enabled, state_persisted: persisted, paused, restored };
 }
 
-/** Admin authentication. Returns { ok } or { ok: false, status, error }.
- *  When no ADMIN_TOKEN is configured the endpoint is unprotected (the
- *  caller must treat that as an insecure default). */
-export function requireAdmin(
-  req: Request,
-  env: { ADMIN_TOKEN?: string },
-): { ok: boolean; status?: number; error?: string; unprotected?: boolean } {
-  const token = env.ADMIN_TOKEN;
-  if (!token) return { ok: true, unprotected: true };
-  const header = req.headers.get('Authorization') ?? '';
-  const xToken = req.headers.get('X-Admin-Token') ?? '';
-  const provided = header.startsWith('Bearer ') ? header.slice(7) : xToken;
-  if (provided && provided === token) return { ok: true };
-  return { ok: false, status: 401, error: 'admin token required' };
-}
+/** Admin authentication. Moved to security/admin.ts (Phase 5.1): the old
+ *  function returned `{ ok: true, unprotected: true }` when no ADMIN_TOKEN
+ *  was configured, which silently left the endpoint unauthenticated.
+ *  `requireAdminAuth` keeps that sandbox allowance explicit and refuses
+ *  admin operations outright in live mode without a token. */
+export { requireAdminAuth as requireAdmin } from './admin.ts';
 
 /** Same-origin check for state-changing browser calls (CSRF mitigation).
  *  Requests without an Origin header (curl, tests, server-to-server) are

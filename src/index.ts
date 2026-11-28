@@ -28,6 +28,7 @@ import { boundBody, buildContext } from './lib/agent/context.ts';
 import { buildStructuredPlan } from './lib/agent/planner.ts';
 import { canTransition, isTerminal, normalizeState } from './lib/agent/stateMachine.ts';
 import { agentStateOf, listTransitions, recordTransition, saveAgentResult } from './lib/agent/repository.ts';
+import { canSetTaskStatus } from './lib/agent/stateMachine.ts';
 import { analyzeContent } from './lib/security/injection.ts';
 import {
   approveApprovalRequest,
@@ -40,12 +41,13 @@ import {
 } from './lib/security/approval.ts';
 import {
   checkSameOrigin,
+  getKillSwitchDetail,
   getKillSwitchState,
   isAccountBlocked,
   isExecutionBlocked,
-  requireAdmin,
   setKillSwitchState,
 } from './lib/security/killswitch.ts';
+import { logUnprotectedAdmin, requireAdminAuth } from './lib/security/admin.ts';
 import { analyzeRecovery, runRecovery } from './lib/security/recovery.ts';
 import { collectMetrics, listSecurityEvents, logSecurityEvent } from './lib/security/monitor.ts';
 import { verifyAuditChain } from './lib/security/audit-chain.ts';
@@ -62,6 +64,24 @@ function json(data: unknown, status = 200): Response {
 
 function err(message: string, status = 400): Response {
   return json({ ok: false, error: message }, status);
+}
+
+/** Server-side admin gate (Phase 5.1) for state-changing admin operations
+ *  (approve / reject / approval-requests / recover / execute / kill-switch
+ *  mutation). Returns null when the call may proceed, or an error response.
+ *  In sandbox mode without ADMIN_TOKEN the call is allowed but flagged and
+ *  logged (`admin_unprotected`); in live mode without a token it is refused
+ *  outright. The caller must include `admin_auth` in its success response
+ *  so the dashboard can show the auth posture honestly. */
+async function adminGate(
+  req: Request,
+  env: Env,
+  action: string,
+): Promise<{ res: Response } | { mode: 'token' | 'unprotected_sandbox' }> {
+  const admin = requireAdminAuth(req, env);
+  if (!admin.ok) return { res: err(admin.error ?? 'admin token required', admin.status ?? 401) };
+  if (admin.unprotected) await logUnprotectedAdmin(env.DB, action);
+  return { mode: admin.mode };
 }
 
 /** Tool names declared by a stored plan (structured required_tools or
@@ -185,6 +205,11 @@ const routes = [
   }),
 
   route('POST', '/api/tasks/:id/approve', async (req, env, { id }) => {
+    // Phase 5.1: approving is a sensitive admin operation — server-side
+    // authentication (mode-aware: token required, sandbox without a token
+    // is allowed but flagged and logged, live without a token is refused).
+    const gate = await adminGate(req, env, 'approve');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
@@ -221,10 +246,12 @@ const routes = [
       .run();
     await updateTask(env.DB, id, { status: 'awaiting_approval' });
     await audit(env.DB, id, 'approved', `by=${by} request=${request.id} expires=${request.expires_at}`);
-    return json({ ok: true, approval: { task_id: id, approved_by: by, approval_request_id: request.id, expires_at: request.expires_at } });
+    return json({ ok: true, admin_auth: gate.mode, approval: { task_id: id, approved_by: by, approval_request_id: request.id, expires_at: request.expires_at } });
   }),
 
   route('POST', '/api/tasks/:id/approval-requests', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'approval-request');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
@@ -242,7 +269,7 @@ const routes = [
       expiresInSeconds,
     });
     await audit(env.DB, id, 'approval_requested', `request=${request.id} expires=${request.expires_at}`);
-    return json({ ok: true, approval_request: request }, 201);
+    return json({ ok: true, admin_auth: gate.mode, approval_request: request }, 201);
   }),
 
   route('GET', '/api/tasks/:id/approval', async (req, env, { id }) => {
@@ -253,6 +280,8 @@ const routes = [
   }),
 
   route('POST', '/api/tasks/:id/reject', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'reject');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
@@ -271,7 +300,7 @@ const routes = [
       request = r.request;
     }
     await audit(env.DB, id, 'approval_rejected', `by=${by} request=${request?.id}`);
-    return json({ ok: true, approval_request: request });
+    return json({ ok: true, admin_auth: gate.mode, approval_request: request });
   }),
 
   route('GET', '/api/tasks/:id/recovery', async (req, env, { id }) => {
@@ -283,6 +312,8 @@ const routes = [
   }),
 
   route('POST', '/api/tasks/:id/recover', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'recover');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
@@ -290,7 +321,7 @@ const routes = [
     const result = await runRecovery(env.DB, id, mode, env);
     if (!result) return err('task not found', 404);
     await audit(env.DB, id, 'recovery_run', `safe_to_resume=${result.safe_to_resume} reconciled=${result.reconciled.length} unresolved=${result.unresolved.length}`);
-    return json({ ok: true, recovery: result });
+    return json({ ok: true, admin_auth: gate.mode, recovery: result });
   }),
 
   route('GET', '/api/audit/verify', async (req, env) => {
@@ -312,6 +343,10 @@ const routes = [
 
   route('POST', '/api/tasks/:id/execute', async (req, env, { id }) => {
     if (await isExecutionBlocked(env.DB)) return err('kill switch active', 503);
+    // Phase 5.1: executing is a sensitive admin operation — same
+    // mode-aware server-side gate as approve / kill-switch.
+    const gate = await adminGate(req, env, 'execute');
+    if ('res' in gate) return gate.res;
     if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
@@ -363,6 +398,7 @@ const routes = [
     }
     return json({
       ok: true,
+      admin_auth: gate.mode,
       dry_run: report.dry_run,
       overall: report.overall,
       verified: report.verified,
@@ -442,18 +478,26 @@ const routes = [
 
   route('GET', '/api/admin/kill-switch', async (req, env) => {
     const state = await getKillSwitchState(env.DB);
+    const detail = await getKillSwitchDetail(env.DB);
+    const mode = getExecutionMode(env);
     return json({
       ok: true,
       kill_switch: state.execution ? '1' : '0',
       account: state.account,
       execution: state.execution,
+      // Per-scope persisted detail: who changed it last and when, so the
+      // dashboard can state the meaning unambiguously instead of "MATI".
+      scopes: detail,
+      mode,
       admin_protected: !!env.ADMIN_TOKEN,
+      admin_auth: env.ADMIN_TOKEN ? 'token_configured' : mode === 'live' ? 'live_requires_token' : 'unprotected_sandbox',
     });
   }),
 
   route('POST', '/api/admin/kill-switch', async (req, env) => {
-    const admin = requireAdmin(req, env);
-    if (!admin.ok) return err(admin.error ?? 'admin token required', admin.status ?? 401);
+    // Phase 5.1: mode-aware server-side admin auth (see security/admin.ts).
+    const gate = await adminGate(req, env, 'kill-switch');
+    if ('res' in gate) return gate.res;
     if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const on = body.enabled === true || body.enabled === '1' || body.enabled === 1;
@@ -461,22 +505,16 @@ const routes = [
     const actor = String(body.actor ?? 'admin');
     const reason = String(body.reason ?? '');
     const change = await setKillSwitchState(env.DB, scope, on, actor, reason);
-    if (admin.unprotected) {
-      await logSecurityEvent(env.DB, {
-        eventType: 'admin_unprotected',
-        severity: 'medium',
-        detail: `kill-switch ${scope} ${on ? 'enabled' : 'disabled'} without ADMIN_TOKEN configured`,
-      });
-    }
     return json({
       ok: true,
+      admin_auth: gate.mode,
       kill_switch: change.enabled ? '1' : '0',
       scope: change.scope,
       enabled: change.enabled,
       state_persisted: change.state_persisted,
       paused: change.paused,
       restored: change.restored,
-      admin_protected: !admin.unprotected,
+      admin_protected: gate.mode === 'token',
     });
   }),
 
@@ -607,7 +645,11 @@ const routes = [
       const contextOut = { ...context, source };
       if (plan.clarification_needed) {
         await step('PLANNING', 'NEEDS_CLARIFICATION', ext.extraction.clarification_flags.join(','));
-        await saveAgentResult(env.DB, id, cls.classification, ext.extraction, plan, contextOut, 'received');
+        // Phase 5.1: the persisted status MUST agree with the agent state.
+        // The old code saved 'received' here, so the dashboard showed a
+        // task with a finished pipeline as "received" — the reported
+        // inconsistency. NEEDS_CLARIFICATION is a real persisted state.
+        await saveAgentResult(env.DB, id, cls.classification, ext.extraction, plan, contextOut, 'needs_clarification');
         return json({
           ok: true,
           status: 'NEEDS_CLARIFICATION',
@@ -637,6 +679,13 @@ const routes = [
         const cur = (await agentStateOf(env.DB, id)) ?? 'RECEIVED';
         if (canTransition(normalizeState(cur), 'FAILED')) {
           await recordTransition(env.DB, id, normalizeState(cur), 'FAILED', msg);
+          // Phase 5.1: persist the failure too. The old code recorded the
+          // FAILED transition but left tasks.status at its stale previous
+          // value, so a failed run still displayed as "received"/"planned".
+          const stored = await getTask(env.DB, id);
+          if (stored && canSetTaskStatus(stored.status, 'failed')) {
+            await updateTask(env.DB, id, { status: 'failed' });
+          }
         }
       } catch {
         // best effort
