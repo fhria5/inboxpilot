@@ -64,7 +64,7 @@ verifies every side effect by reading it back.
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 86/86, no keys needed
+npm test                                   # 96/96, no keys needed
 npx wrangler d1 create inboxpilot-db       # copy database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # optional: deterministic fallback works without it
@@ -101,3 +101,11 @@ create an OAuth client with redirect URI
 - The audit chain is tamper-evident, not immutable — no external anchoring.
 - Admin operations require `ADMIN_TOKEN` when configured; without it,
   sandbox allows them but flags and logs every call, and live refuses them.
+- Ingest is rate-limited (30 requests/minute per IP, 429 with `Retry-After`)
+  and capped at 64 KB per request body (413).
+- Phase 1 hardening (28 Nov 2026, `docs/GAP-AUDIT.md`): "minggu depan" no
+  longer resolves to a Sunday (it asks for clarification); two conflicting
+  time ranges are flagged; invalid minutes (`10:60`) are rejected; `1.5 jam`
+  parses to 90 minutes; the deterministic fallback is schema-validated;
+  `metrics.tasks.received` is the true status count; a bare `executed`
+  audit row no longer verifies a task. Suite: 96/96 tests, `tsc` clean.

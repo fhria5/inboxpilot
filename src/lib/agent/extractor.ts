@@ -102,6 +102,21 @@ export async function extractFacts(
   if (fallback.clarification_flags.includes('empty_email')) {
     return { extraction: fallback, source: 'fallback' };
   }
+  // G-05: the deterministic fallback is validated through the same schema
+  // as Gemini output. A malformed fallback (e.g. an invalid time the
+  // parser let through) becomes a clarification, never a READY plan.
+  const checked = ExtractionSchema.safeParse(fallback);
+  const safeFallback: Extraction = checked.success
+    ? checked.data
+    : {
+        date: null,
+        time: null,
+        duration_minutes: null,
+        summary: fallback.summary.slice(0, 500),
+        needs_clarification: true,
+        clarification_flags: [...fallback.clarification_flags, 'invalid_extraction'],
+        confidence: 0.2,
+      };
   const reference = localDateOf(input.emailTimestamp, input.timezone);
   const prompt = [
     'Extract facts from this email. Reply with STRICT JSON only:',
@@ -120,5 +135,5 @@ export async function extractFacts(
     const parsed = ExtractionSchema.safeParse(parseJsonObject(res.text));
     if (parsed.success) return { extraction: normalizeExtraction(parsed.data, input.category), source: 'gemini' };
   }
-  return { extraction: normalizeExtraction(fallback, input.category), source: 'fallback' };
+  return { extraction: normalizeExtraction(safeFallback, input.category), source: 'fallback' };
 }

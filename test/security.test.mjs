@@ -1,4 +1,4 @@
-// Phase 4 security & reliability tests (18 cases).
+// Phase 4 security & reliability tests (19 cases).
 // Generic in-memory fake D1 (same design as the Phase 3 execution tests),
 // extended with the Phase 4 tables: approval_requests, security_events,
 // kill_switch_state, recovery_records, agent_health.
@@ -612,4 +612,25 @@ test('18. dashboard access authorization: dashboard loads, metrics hide secrets,
   // Same-origin (no Origin header, e.g. curl) still works.
   const appr = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' });
   assert.equal(appr.status, 200, JSON.stringify(appr.data));
+});
+
+// 19. Token-authenticated admin requests bypass the origin check ---------------
+test('19. token-authenticated admin requests bypass the origin check: a valid ADMIN_TOKEN proves the operator; the check stays only for the no-token sandbox case', async () => {
+  const env = makeEnv('sandbox', { ADMIN_TOKEN: 'test-admin-token' });
+  const auth = { Authorization: 'Bearer test-admin-token', Origin: 'https://evil.example.com' };
+  // Foreign Origin + valid token: kill-switch toggle works.
+  const on = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true }, auth);
+  assert.equal(on.status, 200, JSON.stringify(on.data));
+  assert.equal(on.data.kill_switch, '1');
+  const off = await call(env, 'POST', '/api/admin/kill-switch', { enabled: false }, auth);
+  assert.equal(off.status, 200, JSON.stringify(off.data));
+  assert.equal(off.data.kill_switch, '0');
+  // Foreign Origin + valid token: approve works (was 403 before the fix).
+  const id = await plannedTask(env, 'sec-19');
+  const appr = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' }, auth);
+  assert.equal(appr.status, 200, JSON.stringify(appr.data));
+  // Without a token the foreign Origin is still rejected (backstop intact).
+  const env2 = makeEnv();
+  const evil = await call(env2, 'POST', '/api/admin/kill-switch', { enabled: true }, { Origin: 'https://evil.example.com' });
+  assert.equal(evil.status, 403, JSON.stringify(evil.data));
 });

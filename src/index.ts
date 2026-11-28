@@ -52,6 +52,12 @@ import { analyzeRecovery, runRecovery } from './lib/security/recovery.ts';
 import { collectMetrics, listSecurityEvents, logSecurityEvent } from './lib/security/monitor.ts';
 import { verifyAuditChain } from './lib/security/audit-chain.ts';
 import { DASHBOARD_HTML } from './dashboard.ts';
+import {
+  INGEST_MAX_BODY_BYTES,
+  clientIp,
+  ingestRateLimiter,
+  readJsonLimited,
+} from './lib/security/ratelimit.ts';
 
 type Handler = (req: Request, env: Env, params: Record<string, string>) => Promise<Response>;
 
@@ -133,11 +139,28 @@ const routes = [
   }),
 
   route('POST', '/api/ingest', async (req, env) => {
+    // G-07: rate limit + size cap, enforced before any parsing or storage.
+    // A flooded client gets 429 (with Retry-After); an oversized body gets
+    // 413 without ever being parsed.
+    const limit = ingestRateLimiter.check(clientIp(req));
+    if (!limit.allowed) {
+      return new Response(JSON.stringify({ ok: false, error: 'rate limit exceeded' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': String(limit.retryAfterSeconds) },
+      });
+    }
     // Account-level kill switch stops new task execution; the execution
     // scope alone does not block intake (ingest is storage, not a side
     // effect).
     if (await isAccountBlocked(env.DB)) return err('kill switch active (account)', 503);
-    const body = await readJson(req);
+    const parsed = await readJsonLimited(req, INGEST_MAX_BODY_BYTES);
+    if (!parsed.ok) {
+      return err(
+        parsed.reason === 'too_large' ? 'request body too large' : 'invalid JSON',
+        parsed.reason === 'too_large' ? 413 : 400,
+      );
+    }
+    const body = parsed.body;
     const subject = String(body.subject ?? '').slice(0, 500);
     const sender = String(body.from ?? body.sender ?? '').slice(0, 254);
     const rawBody = String(body.body ?? '');
@@ -213,7 +236,7 @@ const routes = [
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const by = String(body.approved_by ?? 'user');
     const expiresInSeconds = typeof body.expires_in_seconds === 'number' ? body.expires_in_seconds : undefined;
@@ -255,7 +278,7 @@ const routes = [
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const requestedBy = String(body.requested_by ?? 'user');
     const expiresInSeconds = typeof body.expires_in_seconds === 'number' ? body.expires_in_seconds : undefined;
@@ -284,7 +307,7 @@ const routes = [
     if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const by = String(body.rejected_by ?? 'user');
     let request;
@@ -316,7 +339,7 @@ const routes = [
     if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const mode = getExecutionMode(env);
     const result = await runRecovery(env.DB, id, mode, env);
     if (!result) return err('task not found', 404);
@@ -347,7 +370,7 @@ const routes = [
     // mode-aware server-side gate as approve / kill-switch.
     const gate = await adminGate(req, env, 'execute');
     if ('res' in gate) return gate.res;
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'awaiting_approval') return err('approval required before execute', 403);
@@ -439,9 +462,13 @@ const routes = [
       await audit(env.DB, id, 'verified', `verified=${verification.verified}`);
       return json({ ok: true, ...verification });
     }
-    await updateTask(env.DB, id, { status: 'verified' });
-    await audit(env.DB, id, 'verified', 'verified=true');
-    return json({ ok: true, verified: true, status: 'verified', checked: ['executed'], note: 'All side effects verified.' });
+    // Phase 1 (G-17): a bare 'executed' audit row is NOT independent
+    // verification. Legacy executions (pre-Phase-3, no verification
+    // records) must never be reported verified from the audit row alone.
+    // The task status is left untouched, so previously stored states keep
+    // working; only this endpoint's claim changes.
+    await audit(env.DB, id, 'verified', 'verified=false legacy_no_records');
+    return json({ ok: true, verified: false, status: 'not_verified', checked: ['executed'], note: 'Legacy execution record found, but no independent verification records exist — the task cannot be confirmed verified.' });
   }),
 
   route('GET', '/api/tools', async () => {
@@ -498,7 +525,7 @@ const routes = [
     // Phase 5.1: mode-aware server-side admin auth (see security/admin.ts).
     const gate = await adminGate(req, env, 'kill-switch');
     if ('res' in gate) return gate.res;
-    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const on = body.enabled === true || body.enabled === '1' || body.enabled === 1;
     const scope = body.scope === 'account' ? 'account' : 'execution';

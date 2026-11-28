@@ -204,7 +204,16 @@ export { requireAdminAuth as requireAdmin } from './admin.ts';
 /** Same-origin check for state-changing browser calls (CSRF mitigation).
  *  Requests without an Origin header (curl, tests, server-to-server) are
  *  allowed. A mismatched Origin is rejected. This is a browser-client
- *  mitigation, not a substitute for admin authentication. */
+ *  mitigation, not a substitute for admin authentication.
+ *
+ *  Policy (mode-aware, 28 Nov 2026): the check is enforced ONLY when the
+ *  caller authenticated via the no-token sandbox allowance
+ *  (`unprotected_sandbox`). A valid ADMIN_TOKEN already proves the operator
+ *  — the token lives in browser memory, is never a cookie, and cannot be
+ *  attached by a cross-origin page — so token-authenticated requests skip
+ *  this check. Some legitimate browser contexts (e.g. Chrome on Android)
+ *  send an Origin that does not match the Worker URL, and blocking them
+ *  broke the dashboard's own Approve button. */
 export function checkSameOrigin(req: Request, allowedOrigins?: string[]): boolean {
   const origin = req.headers.get('Origin');
   if (!origin) return true;

@@ -560,7 +560,7 @@ dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
         <p class="section-sub">Status operasi agen saat ini. Semua angka di bawah berasal dari API backend — tanpa angka buatan.</p>
 
         <div class="metrics" id="metricGrid" aria-live="polite">
-          <div class="metric"><div class="m-label">Tasks diterima</div><div class="m-value skeleton">0</div><div class="m-sub">Total task di D1</div></div>
+          <div class="metric"><div class="m-label">Tasks diterima</div><div class="m-value skeleton">0</div><div class="m-sub">Status received di D1</div></div>
           <div class="metric"><div class="m-label">Tasks selesai</div><div class="m-value skeleton">0</div><div class="m-sub">Status executed / verified</div></div>
           <div class="metric"><div class="m-label">Aksi tak terverifikasi</div><div class="m-value skeleton">0</div><div class="m-sub">Butuh tindak lanjut</div></div>
           <div class="metric"><div class="m-label">Penolakan keamanan</div><div class="m-value skeleton">0</div><div class="m-sub">Policy / injeksi ditolak</div></div>
@@ -1024,8 +1024,8 @@ function renderMetrics() {
     return;
   }
   const cards = [
-    { label: "Tasks diterima", value: m.tasks.received, sub: "Total task di D1", tone: "" },
-    { label: "Tasks selesai", value: m.tasks.completed, sub: "Status executed / verified · dari " + m.tasks.received + " task", tone: "green" },
+    { label: "Tasks diterima", value: m.tasks.received, sub: "Status received di D1 · total " + (m.tasks.total || 0) + " task", tone: "" },
+    { label: "Tasks selesai", value: m.tasks.completed, sub: "Status executed / verified · dari " + (m.tasks.total || 0) + " task", tone: "green" },
     { label: "Aksi tak terverifikasi", value: m.unverified_actions, sub: "Tool executions, bukan task", tone: m.unverified_actions > 0 ? "amber" : "" },
     { label: "Penolakan keamanan", value: m.security_rejections, sub: "Policy / injeksi ditolak", tone: m.security_rejections > 0 ? "red" : "" },
     { label: "Approval menunggu", value: m.pending_approvals, sub: "Butuh keputusan manusia", tone: m.pending_approvals > 0 ? "amber" : "" },
