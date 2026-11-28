@@ -179,27 +179,45 @@ export function resolveTimeAndDuration(text: string): TimeResolution {
       }
       return {
         time: `${String(Number(single[1])).padStart(2, '0')}:${single[2]}`,
-        duration_minutes: null,
+        // Duration is parsed here too: the old code returned early with
+        // duration_minutes: null, so "jam 14:00 selama 1.5 jam" lost the
+        // 90 minutes even though the duration regex below could read it.
+        duration_minutes: parseDurationMinutes(text),
         ambiguous: false,
         flags,
       };
     }
   }
-  // Duration: decimal-aware, so "1.5 jam" is 90 minutes — not 300 (the old
-  // `(\d+) jam` regex matched the "5 jam" inside "1.5 jam"). Both the dot
-  // and the Indonesian decimal comma ("1,5 jam") are accepted (G-06).
-  const durMatch =
-    text.match(/(\d+(?:[.,]\d+)?)\s*(?:minutes?|menit)\b/i) ||
-    text.match(/(\d+(?:[.,]\d+)?)\s*(?:hours?|jam)\b/i);
-  if (durMatch) {
-    const n = Number(durMatch[1].replace(',', '.'));
-    const isHours = /hour|jam/i.test(durMatch[0]);
-    return {
-      time: null,
-      duration_minutes: isHours ? Math.round(n * 60) : Math.round(n),
-      ambiguous: false,
-      flags,
-    };
+  // Duration without an explicit time: "selama 1.5 jam" -> 90.
+  const dur = parseDurationMinutes(text);
+  if (dur !== null) {
+    return { time: null, duration_minutes: dur, ambiguous: false, flags };
   }
   return { time: null, duration_minutes: null, ambiguous: false, flags };
+}
+
+/**
+ * Duration: decimal-aware, so "1.5 jam" is 90 minutes — not 300 (the old
+ * `(\d+) jam` regex matched the "5 jam" inside "1.5 jam"). Both the dot
+ * and the Indonesian decimal comma ("1,5 jam") are accepted (G-06).
+ * Returns null when the text states no duration.
+ *
+ * Clock/date tokens are scrubbed first: in "2026-11-29 jam 14:00" the day
+ * number "29" sits right before the word "jam" that introduces the time,
+ * and the naive regex would read it as "29 jam" (1740 minutes). A duration
+ * must be its own phrase ("selama 2 jam"), never digits borrowed from a
+ * date or a clock time.
+ */
+function parseDurationMinutes(text: string): number | null {
+  const scrubbed = text
+    .replace(/\bjam\s+\d{1,2}[:.]\d{2}\b/gi, ' ')
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
+    .replace(/\b\d{1,2}[:.]\d{2}\b/g, ' ');
+  const durMatch =
+    scrubbed.match(/(\d+(?:[.,]\d+)?)\s*(?:minutes?|menit)\b/i) ||
+    scrubbed.match(/(\d+(?:[.,]\d+)?)\s*(?:hours?|jam)\b/i);
+  if (!durMatch) return null;
+  const n = Number(durMatch[1].replace(',', '.'));
+  const isHours = /hour|jam/i.test(durMatch[0]);
+  return isHours ? Math.round(n * 60) : Math.round(n);
 }

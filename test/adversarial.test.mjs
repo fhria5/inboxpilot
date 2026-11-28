@@ -532,6 +532,65 @@ test('18. regression (G-06): "1.5 jam" is 90 minutes, not 300', () => {
   assert.equal(resolveTimeAndDuration('90 menit').duration_minutes, 90);
 });
 
+// G-06 follow-up. Duration with an explicit time: the single-time branch
+// used to return early with duration_minutes: null, so "jam 14:00 selama
+// 1.5 jam" lost the 90 minutes. The duration regex now also runs in that
+// branch; range-derived durations are untouched (a range still wins).
+test('18b. regression (G-06 follow-up): duration is parsed alongside an explicit time', () => {
+  // The live repro: "Besok jam 14:00 selama 1.5 jam" -> 14:00 + 90 min.
+  const a = resolveTimeAndDuration('Besok jam 14:00 selama 1.5 jam');
+  assert.equal(a.time, '14:00');
+  assert.equal(a.duration_minutes, 90);
+  assert.equal(a.ambiguous, false);
+  // Indonesian decimal comma, same case.
+  const b = resolveTimeAndDuration('Besok jam 14:00 selama 1,5 jam');
+  assert.equal(b.time, '14:00');
+  assert.equal(b.duration_minutes, 90);
+  // Guards: duration alone and time alone keep their old behavior.
+  const durOnly = resolveTimeAndDuration('selama 1.5 jam');
+  assert.equal(durOnly.time, null);
+  assert.equal(durOnly.duration_minutes, 90);
+  const timeOnly = resolveTimeAndDuration('Meet at 10:30 tomorrow');
+  assert.equal(timeOnly.time, '10:30');
+  assert.equal(timeOnly.duration_minutes, null);
+  // Date + time + duration in one sentence.
+  const full = resolveTimeAndDuration('Meeting 2026-11-29 jam 14:00 selama 2 jam');
+  assert.equal(full.time, '14:00');
+  assert.equal(full.duration_minutes, 120);
+  // Minutes form with an explicit time.
+  const mins = resolveTimeAndDuration('Meet jam 09:00 selama 45 menit');
+  assert.equal(mins.time, '09:00');
+  assert.equal(mins.duration_minutes, 45);
+  // A range still derives its duration from the range, not from a trailing
+  // duration phrase (unchanged behavior).
+  const range = resolveTimeAndDuration('Meeting 10:00-11:00');
+  assert.equal(range.time, '10:00');
+  assert.equal(range.duration_minutes, 60);
+  // Guards: a day number sitting before the "jam" that introduces a time
+  // ("2026-11-29 jam 14:00", "tanggal 29 jam 14:00") is NOT a duration.
+  const dayNum = resolveTimeAndDuration('Meeting 2026-11-29 jam 14:00');
+  assert.equal(dayNum.time, '14:00');
+  assert.equal(dayNum.duration_minutes, null);
+  const dayNum2 = resolveTimeAndDuration('Meeting tanggal 29 jam 14:00');
+  assert.equal(dayNum2.time, '14:00');
+  assert.equal(dayNum2.duration_minutes, null);
+  // Date + duration without a time still resolves the duration.
+  const dateDur = resolveTimeAndDuration('Meeting 2026-11-29 selama 2 jam');
+  assert.equal(dateDur.time, null);
+  assert.equal(dateDur.duration_minutes, 120);
+});
+
+test('18c. regression (G-06 follow-up): extractor carries duration into the plan', async () => {
+  const { extraction, source } = await extractFacts(
+    {},
+    { subject: 'Meeting', sender: 'a@b.c', body: 'Besok jam 14:00 selama 1.5 jam di kantor.', emailTimestamp: new Date('2026-11-28T00:00:00Z'), timezone: 'Asia/Makassar', category: 'meeting_request' },
+  );
+  assert.equal(source, 'fallback');
+  assert.equal(extraction.time, '14:00');
+  assert.equal(extraction.duration_minutes, 90);
+  assert.equal(extraction.needs_clarification, false);
+});
+
 // G-07. Ingest rate limiting + payload size cap ------------------------------------
 test('19. regression (G-07): ingest is rate-limited per IP with 429 + Retry-After', async () => {
   const env = makeEnv();
