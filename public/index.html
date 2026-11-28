@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>InboxPilot — Dashboard</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --surface: #131a22;
+    --surface-2: #1a232e;
+    --border: #26313e;
+    --text: #e6edf3;
+    --muted: #8b98a5;
+    --accent: #2f81f7;
+    --accent-hover: #1f6feb;
+    --success: #3fb950;
+    --danger: #f85149;
+    --warning: #d29922;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 15px;
+    line-height: 1.55;
+    padding: 24px 16px 48px;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; }
+
+  /* Header */
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 28px; letter-spacing: -0.5px; }
+  header p { color: var(--muted); margin-top: 4px; }
+  .header-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .badge {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+  }
+  .badge.ok { color: var(--success); border-color: var(--success); }
+  .badge.down { color: var(--danger); border-color: var(--danger); }
+  .badge.kill-on { color: var(--danger); border-color: var(--danger); }
+  .badge.kill-off { color: var(--success); border-color: var(--success); }
+
+  /* Cards */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  .card h2 { font-size: 18px; margin-bottom: 4px; }
+  .card .desc { color: var(--muted); font-size: 14px; margin-bottom: 16px; }
+
+  /* Forms */
+  label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 4px; }
+  label:first-of-type { margin-top: 0; }
+  input[type="text"], input[type="email"], textarea {
+    width: 100%;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    font: inherit;
+    padding: 9px 12px;
+    outline: none;
+  }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  textarea { min-height: 120px; resize: vertical; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .row .grow { flex: 1; min-width: 180px; }
+
+  /* Buttons */
+  button {
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    padding: 9px 16px;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  button.danger { background: transparent; border-color: var(--danger); color: var(--danger); }
+  button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
+  button.warn { border-color: var(--warning); color: var(--warning); }
+
+  /* Output */
+  pre {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    margin-top: 14px;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 420px;
+    overflow: auto;
+  }
+  pre:empty { display: none; }
+  .summary {
+    margin-top: 14px;
+    padding: 10px 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 14px;
+  }
+  .summary:empty { display: none; }
+  .summary b { color: var(--accent); }
+  .note { color: var(--muted); font-size: 13px; margin-top: 12px; }
+  .result-id { color: var(--success); font-weight: 600; margin-top: 10px; }
+
+  /* Lists */
+  ul.list { list-style: none; margin-top: 12px; }
+  ul.list li {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 8px;
+    background: var(--surface-2);
+    font-size: 14px;
+  }
+  ul.list li .meta { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .status-pill {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .empty { color: var(--muted); font-size: 14px; margin-top: 12px; }
+
+  footer {
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+    margin-top: 28px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div>
+      <h1>InboxPilot</h1>
+      <p>Agen email otonom &mdash; Cloudflare Workers + D1 + Gemini</p>
+    </div>
+    <div class="header-actions">
+      <span id="healthBadge" class="badge">Memeriksa kesehatan&hellip;</span>
+      <span id="killBadge" class="badge kill-off">Kill switch: MATI</span>
+      <button id="killToggleBtn" type="button" class="warn">Aktifkan Kill Switch</button>
+    </div>
+  </header>
+
+  <!-- 2. Ingest Email -->
+  <section class="card">
+    <h2>Ingest Email</h2>
+    <p class="desc">Buat task baru dari sebuah email. Task yang sama (idempotency key sama) tidak dibuat dua kali.</p>
+    <form id="ingestForm">
+      <label for="ingestSubject">Subject</label>
+      <input type="text" id="ingestSubject" required placeholder="cth: Rapat besok jam 10">
+
+      <label for="ingestFrom">From</label>
+      <input type="email" id="ingestFrom" required placeholder="cth: rekan@kantor.com">
+
+      <label for="ingestBody">Body</label>
+      <textarea id="ingestBody" required placeholder="Isi email&hellip;"></textarea>
+
+      <label for="ingestKey">Idempotency key</label>
+      <input type="text" id="ingestKey" required>
+
+      <div class="row">
+        <button type="submit" id="ingestBtn" class="primary">Ingest</button>
+        <button type="button" id="regenKeyBtn">Buat Key Baru</button>
+      </div>
+    </form>
+    <div id="ingestResult" class="result-id"></div>
+    <pre id="ingestPre"></pre>
+  </section>
+
+  <!-- 3. Agent Core (Fase 2) -->
+  <section class="card">
+    <h2>Agent Core (Fase 2)</h2>
+    <p class="desc">Jalankan pipeline agen (klasifikasi, ekstraksi, perencanaan) dalam satu panggilan.</p>
+
+    <label for="agentTaskId">Task ID</label>
+    <input type="text" id="agentTaskId" placeholder="ID task dari hasil ingest">
+
+    <div class="row">
+      <button type="button" id="agentRunBtn" class="primary">Jalankan Agent</button>
+      <button type="button" id="agentForceBtn">Jalankan Ulang (force)</button>
+      <button type="button" id="transitionsBtn">Lihat Transisi State</button>
+    </div>
+
+    <div id="agentSummary" class="summary"></div>
+    <pre id="agentPre"></pre>
+  </section>
+
+  <!-- 4. Alur Klasik (Fase 1) -->
+  <section class="card">
+    <h2>Alur Klasik (Fase 1)</h2>
+    <p class="desc">Langkah manual: Extract &rarr; Plan &rarr; Approve &rarr; Execute, memakai Task ID yang sama.</p>
+
+    <label for="classicTaskId">Task ID</label>
+    <input type="text" id="classicTaskId" placeholder="ID task dari hasil ingest">
+
+    <div class="row">
+      <button type="button" id="extractBtn">Extract</button>
+      <button type="button" id="planBtn">Plan</button>
+      <button type="button" id="approveBtn">Approve</button>
+      <button type="button" id="executeBtn" class="primary">Execute</button>
+    </div>
+
+    <pre id="classicPre"></pre>
+    <p class="note">Execute butuh approval dulu (403 bila belum approve). Tanpa token Google, Execute jalan dry-run dan tidak terverifikasi.</p>
+  </section>
+
+  <!-- 5. Tasks -->
+  <section class="card">
+    <h2>Tasks</h2>
+    <p class="desc">Daftar task yang sudah di-ingest.</p>
+    <div class="row">
+      <button type="button" id="loadTasksBtn">Muat Tasks</button>
+    </div>
+    <ul id="taskList" class="list"></ul>
+    <p id="taskEmpty" class="empty">Belum ada task. Klik &ldquo;Muat Tasks&rdquo; untuk memuat.</p>
+  </section>
+
+  <!-- 6. Audit Log -->
+  <section class="card">
+    <h2>Audit Log</h2>
+    <p class="desc">Jejak aksi yang dicatat sistem untuk setiap task.</p>
+    <div class="row">
+      <button type="button" id="loadAuditBtn">Muat Audit</button>
+    </div>
+    <ul id="auditList" class="list"></ul>
+    <p id="auditEmpty" class="empty">Belum ada entri audit. Klik &ldquo;Muat Audit&rdquo; untuk memuat.</p>
+  </section>
+
+  <footer>
+    Draft saja, tidak pernah mengirim email otomatis. Email adalah input tidak tepercaya.
+  </footer>
+
+</div>
+
+<script>
+"use strict";
+
+/* ---------- Helper ---------- */
+async function call(method, path, body) {
+  const opts = { method, headers: { "Content-Type": "application/json" } };
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const res = await fetch(path, opts);
+  let data;
+  try { data = await res.json(); }
+  catch (e) { data = { error: "Respons bukan JSON (HTTP " + res.status + ")" }; }
+  if (!res.ok && data && typeof data === "object" && !data.error) {
+    data = { error: data.message || ("HTTP " + res.status), status: res.status, data: data };
+  }
+  return data;
+}
+
+function showJson(preEl, data) {
+  preEl.textContent = JSON.stringify(data, null, 2);
+}
+
+function showError(preEl, err) {
+  const msg = err && err.message ? err.message : String(err);
+  showJson(preEl, { error: msg });
+}
+
+function setBusy(btns, busy) {
+  btns.forEach(function (b) { if (b) b.disabled = busy; });
+}
+
+function escapeHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function newIdempotencyKey() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return "ingest-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+}
+
+/* ---------- Elemen ---------- */
+const $ = function (id) { return document.getElementById(id); };
+const healthBadge = $("healthBadge");
+const killBadge = $("killBadge");
+const killToggleBtn = $("killToggleBtn");
+const ingestForm = $("ingestForm");
+const ingestBtn = $("ingestBtn");
+const ingestKeyInput = $("ingestKey");
+const ingestPre = $("ingestPre");
+const ingestResult = $("ingestResult");
+const agentTaskId = $("agentTaskId");
+const classicTaskId = $("classicTaskId");
+const agentRunBtn = $("agentRunBtn");
+const agentForceBtn = $("agentForceBtn");
+const transitionsBtn = $("transitionsBtn");
+const agentSummary = $("agentSummary");
+const agentPre = $("agentPre");
+const extractBtn = $("extractBtn");
+const planBtn = $("planBtn");
+const approveBtn = $("approveBtn");
+const executeBtn = $("executeBtn");
+const classicPre = $("classicPre");
+
+let killSwitchOn = false;
+
+/* ---------- Health & Kill Switch ---------- */
+async function loadHealth() {
+  try {
+    const data = await call("GET", "/api/health");
+    if (data && data.ok) {
+      healthBadge.textContent = "Sehat — " + (data.service || "inbox-sentinel");
+      healthBadge.classList.add("ok");
+      healthBadge.classList.remove("down");
+    } else {
+      healthBadge.textContent = "Tidak sehat";
+      healthBadge.classList.add("down");
+      healthBadge.classList.remove("ok");
+    }
+  } catch (err) {
+    healthBadge.textContent = "Tidak terjangkau";
+    healthBadge.classList.add("down");
+    healthBadge.classList.remove("ok");
+  }
+}
+
+function renderKillSwitch() {
+  if (killSwitchOn) {
+    killBadge.textContent = "Kill switch: AKTIF";
+    killBadge.classList.add("kill-on");
+    killBadge.classList.remove("kill-off");
+    killToggleBtn.textContent = "Matikan Kill Switch";
+    killToggleBtn.classList.add("danger");
+    killToggleBtn.classList.remove("warn");
+  } else {
+    killBadge.textContent = "Kill switch: MATI";
+    killBadge.classList.add("kill-off");
+    killBadge.classList.remove("kill-on");
+    killToggleBtn.textContent = "Aktifkan Kill Switch";
+    killToggleBtn.classList.add("warn");
+    killToggleBtn.classList.remove("danger");
+  }
+}
+
+async function loadKillSwitch() {
+  try {
+    const data = await call("GET", "/api/admin/kill-switch");
+    killSwitchOn = data && (data.kill_switch === "1" || data.kill_switch === 1 || data.kill_switch === true);
+    renderKillSwitch();
+  } catch (err) {
+    killBadge.textContent = "Kill switch: tidak diketahui";
+  }
+}
+
+killToggleBtn.addEventListener("click", async function () {
+  const target = !killSwitchOn;
+  const msg = target
+    ? "Aktifkan kill switch? Semua eksekusi agen akan dihentikan."
+    : "Matikan kill switch? Eksekusi agen diizinkan kembali.";
+  if (!window.confirm(msg)) return;
+  setBusy([killToggleBtn], true);
+  try {
+    const data = await call("POST", "/api/admin/kill-switch", { enabled: target });
+    if (data && data.ok) {
+      killSwitchOn = data.kill_switch === "1" || data.kill_switch === 1 || data.kill_switch === true;
+    } else if (data && data.error) {
+      window.alert("Gagal mengubah kill switch: " + data.error);
+    }
+    renderKillSwitch();
+  } catch (err) {
+    window.alert("Gagal mengubah kill switch: " + err.message);
+  } finally {
+    setBusy([killToggleBtn], false);
+  }
+});
+
+/* ---------- Ingest ---------- */
+ingestKeyInput.value = newIdempotencyKey();
+$("regenKeyBtn").addEventListener("click", function () {
+  ingestKeyInput.value = newIdempotencyKey();
+});
+
+ingestForm.addEventListener("submit", async function (ev) {
+  ev.preventDefault();
+  setBusy([ingestBtn], true);
+  ingestResult.textContent = "";
+  try {
+    const data = await call("POST", "/api/ingest", {
+      idempotency_key: ingestKeyInput.value.trim(),
+      subject: $("ingestSubject").value.trim(),
+      from: $("ingestFrom").value.trim(),
+      body: $("ingestBody").value
+    });
+    showJson(ingestPre, data);
+    if (data && data.ok && data.task && data.task.id) {
+      const id = data.task.id;
+      ingestResult.textContent = "Task dibuat: " + id;
+      agentTaskId.value = id;
+      classicTaskId.value = id;
+      ingestKeyInput.value = newIdempotencyKey();
+      await refreshTasksAndAudit();
+    }
+  } catch (err) {
+    showError(ingestPre, err);
+  } finally {
+    setBusy([ingestBtn], false);
+  }
+});
+
+/* ---------- Agent Core (Fase 2) ---------- */
+function requireTaskId(input) {
+  const id = input.value.trim();
+  if (!id) { window.alert("Isi Task ID dulu."); return null; }
+  return id;
+}
+
+function renderAgentSummary(data) {
+  if (!data || data.error) { agentSummary.textContent = ""; return; }
+  const c = (data.classification || {});
+  const e = (data.extraction || {});
+  const parts = [];
+  if (data.status) parts.push("Status: <b>" + escapeHtml(data.status) + "</b>");
+  if (c.category) parts.push("Kategori: <b>" + escapeHtml(c.category) + "</b>");
+  if (e.date) parts.push("Tanggal: <b>" + escapeHtml(e.date) + "</b>");
+  if (e.time) parts.push("Jam: <b>" + escapeHtml(e.time) + "</b>");
+  if (e.duration_minutes != null) parts.push("Durasi: <b>" + escapeHtml(e.duration_minutes) + " menit</b>");
+  if (data.source) parts.push("Sumber: <b>" + escapeHtml(data.source) + "</b>");
+  if (data.deduplicated) parts.push("Hasil dari cache (dedup)");
+  agentSummary.innerHTML = parts.length ? parts.join(" &middot; ") : "Tidak ada ringkasan.";
+}
+
+async function runAgent(force) {
+  const id = requireTaskId(agentTaskId);
+  if (!id) return;
+  setBusy([agentRunBtn, agentForceBtn, transitionsBtn], true);
+  agentSummary.textContent = "";
+  try {
+    const body = force ? { force: true } : {};
+    const data = await call("POST", "/api/tasks/" + encodeURIComponent(id) + "/agent-run", body);
+    showJson(agentPre, data);
+    renderAgentSummary(data);
+    if (data && data.ok) await refreshTasksAndAudit();
+  } catch (err) {
+    showError(agentPre, err);
+  } finally {
+    setBusy([agentRunBtn, agentForceBtn, transitionsBtn], false);
+  }
+}
+
+agentRunBtn.addEventListener("click", function () { runAgent(false); });
+agentForceBtn.addEventListener("click", function () { runAgent(true); });
+
+transitionsBtn.addEventListener("click", async function () {
+  const id = requireTaskId(agentTaskId);
+  if (!id) return;
+  setBusy([transitionsBtn], true);
+  try {
+    const data = await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/transitions");
+    showJson(agentPre, data);
+  } catch (err) {
+    showError(agentPre, err);
+  } finally {
+    setBusy([transitionsBtn], false);
+  }
+});
+
+/* ---------- Alur Klasik (Fase 1) ---------- */
+function classicAction(pathSuffix, btn, extraBody) {
+  return async function () {
+    const id = requireTaskId(classicTaskId);
+    if (!id) return;
+    setBusy([extractBtn, planBtn, approveBtn, executeBtn], true);
+    try {
+      const data = await call("POST", "/api/tasks/" + encodeURIComponent(id) + pathSuffix, extraBody);
+      showJson(classicPre, data);
+      if (pathSuffix === "/execute" && data && data.ok) await refreshTasksAndAudit();
+    } catch (err) {
+      showError(classicPre, err);
+    } finally {
+      setBusy([extractBtn, planBtn, approveBtn, executeBtn], false);
+    }
+  };
+}
+
+extractBtn.addEventListener("click", classicAction("/extract", extractBtn));
+planBtn.addEventListener("click", classicAction("/plan", planBtn));
+approveBtn.addEventListener("click", classicAction("/approve", approveBtn, { approved_by: "dashboard" }));
+executeBtn.addEventListener("click", classicAction("/execute", executeBtn));
+
+/* ---------- Tasks ---------- */
+async function loadTasks() {
+  setBusy([$("loadTasksBtn")], true);
+  try {
+    const data = await call("GET", "/api/tasks");
+    const list = $("taskList");
+    const empty = $("taskEmpty");
+    list.innerHTML = "";
+    const tasks = (data && data.tasks) || [];
+    if (!tasks.length) {
+      empty.textContent = "Belum ada task.";
+      empty.style.display = "";
+      return;
+    }
+    empty.style.display = "none";
+    tasks.forEach(function (t) {
+      const li = document.createElement("li");
+      li.innerHTML =
+        "<b>" + escapeHtml(t.subject || "(tanpa subject)") + "</b> " +
+        '<span class="status-pill">' + escapeHtml(t.status || "") + "</span>" +
+        '<div class="meta">ID: ' + escapeHtml(t.id || "") +
+        " &middot; Dari: " + escapeHtml(t.from || "") +
+        " &middot; " + escapeHtml(t.created_at || "") + "</div>";
+      li.addEventListener("click", function () {
+        agentTaskId.value = t.id;
+        classicTaskId.value = t.id;
+      });
+      li.style.cursor = "pointer";
+      li.title = "Klik untuk memakai Task ID ini";
+      list.appendChild(li);
+    });
+  } catch (err) {
+    $("taskEmpty").textContent = "Gagal memuat tasks: " + err.message;
+    $("taskEmpty").style.display = "";
+  } finally {
+    setBusy([$("loadTasksBtn")], false);
+  }
+}
+
+$("loadTasksBtn").addEventListener("click", loadTasks);
+
+/* ---------- Audit Log ---------- */
+async function loadAudit() {
+  setBusy([$("loadAuditBtn")], true);
+  try {
+    const data = await call("GET", "/api/audit");
+    const list = $("auditList");
+    const empty = $("auditEmpty");
+    list.innerHTML = "";
+    const entries = (data && data.entries) || [];
+    if (!entries.length) {
+      empty.textContent = "Belum ada entri audit.";
+      empty.style.display = "";
+      return;
+    }
+    empty.style.display = "none";
+    entries.forEach(function (en) {
+      const li = document.createElement("li");
+      li.innerHTML =
+        "<b>" + escapeHtml(en.action || "") + "</b>" +
+        '<div class="meta">Task: ' + escapeHtml(en.task_id || "-") +
+        " &middot; " + escapeHtml(en.created_at || "") + "</div>" +
+        (en.detail ? "<div>" + escapeHtml(en.detail) + "</div>" : "");
+      list.appendChild(li);
+    });
+  } catch (err) {
+    $("auditEmpty").textContent = "Gagal memuat audit: " + err.message;
+    $("auditEmpty").style.display = "";
+  } finally {
+    setBusy([$("loadAuditBtn")], false);
+  }
+}
+
+$("loadAuditBtn").addEventListener("click", loadAudit);
+
+/* ---------- Auto-refresh ---------- */
+async function refreshTasksAndAudit() {
+  await Promise.all([loadTasks(), loadAudit()]);
+}
+
+/* ---------- Init ---------- */
+loadHealth();
+loadKillSwitch();
+loadTasks();
+loadAudit();
+</script>
+</body>
+</html>

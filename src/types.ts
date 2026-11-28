@@ -1,0 +1,63 @@
+// Shared types for the Inbox Sentinel worker (fresh implementation).
+export type TaskStatus =
+  | 'received'
+  | 'extracted'
+  | 'planned'
+  | 'awaiting_approval'
+  | 'executed'
+  | 'verified'
+  | 'blocked'
+  | 'failed';
+
+export interface TaskRow {
+  id: string;
+  idempotency_key: string;
+  subject: string;
+  sender: string;
+  body: string;
+  status: TaskStatus;
+  extraction_json: string | null;
+  plan_json: string | null;
+  classification_json: string | null;
+  context_json: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Env {
+  DB: D1Database;
+  ASSETS?: Fetcher;
+  TIMEZONE?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+}
+
+export interface Extraction {
+  intent: 'meeting' | 'deadline' | 'follow_up' | 'action' | 'info' | 'other';
+  date: string | null;
+  time: string | null;
+  duration_minutes: number | null;
+  summary: string;
+}
+
+export interface PlanAction {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+export interface Plan {
+  summary: string;
+  actions: PlanAction[];
+  required_tools: string[];
+}
+
+export type ToolName = 'calendar.check_conflict' | 'calendar.create_event' | 'gmail.create_draft';
+
+export interface ToolResult {
+  tool: string;
+  status: 'dry_run' | 'ok' | 'blocked' | 'error';
+  detail: string;
+  verified: boolean;
+}

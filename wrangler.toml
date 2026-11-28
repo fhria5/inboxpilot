@@ -1,0 +1,16 @@
+name = "inboxpilot"
+main = "src/index.ts"
+compatibility_date = "2026-11-27"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+TIMEZONE = "Asia/Makassar"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "inboxpilot-db"
+database_id = "aa39dcae-5f0d-4518-af71-318f32163c61"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"

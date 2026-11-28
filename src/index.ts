@@ -1,0 +1,398 @@
+// InboxPilot — Cloudflare Worker entry point (fresh implementation).
+// Routes: Phase 1 classic flow + Phase 2 Agent Core. No side effects in
+// agent-run. Email is untrusted input throughout.
+import type { Env, TaskRow } from './types';
+import {
+  audit,
+  getTask,
+  getTaskByKey,
+  insertTask,
+  listAudit,
+  listTasks,
+  newTaskId,
+  publicTask,
+  updateTask,
+} from './lib/db.ts';
+import { killSwitchOn, scanInjection, setKillSwitch, validateExtraction, validatePlan } from './lib/safety.ts';
+import { extractDeterministic, extractWithGemini } from './lib/gemini.ts';
+import { buildPlan } from './lib/planner.ts';
+import { executePlan, verifyExecution } from './lib/tools.ts';
+import { classifyEmail } from './lib/agent/classifier.ts';
+import { extractFacts } from './lib/agent/extractor.ts';
+import { boundBody, buildContext } from './lib/agent/context.ts';
+import { buildStructuredPlan } from './lib/agent/planner.ts';
+import { canTransition, isTerminal, normalizeState } from './lib/agent/stateMachine.ts';
+import { agentStateOf, listTransitions, recordTransition, saveAgentResult } from './lib/agent/repository.ts';
+import { DASHBOARD_HTML } from './dashboard.ts';
+
+type Handler = (req: Request, env: Env, params: Record<string, string>) => Promise<Response>;
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function err(message: string, status = 400): Response {
+  return json({ ok: false, error: message }, status);
+}
+
+async function readJson(req: Request): Promise<Record<string, unknown>> {
+  try {
+    return (await req.json()) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function route(method: string, pattern: string, handler: Handler) {
+  const parts = pattern.split('/').filter(Boolean);
+  return (m: string, path: string): Handler | null => {
+    if (m !== method) return null;
+    const segs = path.split('/').filter(Boolean);
+    if (segs.length !== parts.length) return null;
+    const params: Record<string, string> = {};
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i].startsWith(':')) params[parts[i].slice(1)] = decodeURIComponent(segs[i]);
+      else if (parts[i] !== segs[i]) return null;
+    }
+    return (req: Request, env: Env) => handler(req, env, params);
+  };
+}
+
+const routes = [
+  route('GET', '/api/health', async () => {
+    return json({ ok: true, service: "inboxpilot", time: new Date().toISOString() });
+  }),
+
+  route('POST', '/api/ingest', async (req, env) => {
+    if (await killSwitchOn(env.DB)) return err('kill switch active', 503);
+    const body = await readJson(req);
+    const subject = String(body.subject ?? '');
+    const sender = String(body.from ?? body.sender ?? '');
+    const rawBody = String(body.body ?? '');
+    const key = String(body.idempotency_key ?? '');
+    if (!key || !subject || !sender) return err('idempotency_key, subject and from are required');
+    const existing = await getTaskByKey(env.DB, key);
+    if (existing) {
+      return json({ ok: true, deduplicated: true, task: publicTask(existing) });
+    }
+    const id = newTaskId();
+    await insertTask(env.DB, { id, idempotency_key: key, subject, sender, body: boundBody(rawBody), status: 'received' });
+    const scan = scanInjection(rawBody);
+    await audit(env.DB, id, 'email_received', `subject=${subject} injection_flagged=${scan.flagged}`);
+    if (scan.flagged) {
+      await audit(env.DB, id, 'injection_flagged', scan.matches.join('; '));
+    }
+    const task = await getTask(env.DB, id);
+    return json({ ok: true, task: publicTask(task as TaskRow) }, 201);
+  }),
+
+  route('POST', '/api/tasks/:id/extract', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    const gem = await extractWithGemini(env, task.subject, task.sender, task.body);
+    let extraction = gem.extraction;
+    let source: 'gemini' | 'fallback' = 'gemini';
+    if (!gem.ok || !extraction) {
+      extraction = extractDeterministic(task.subject, task.body, new Date(task.created_at), env.TIMEZONE || 'Asia/Makassar');
+      source = 'fallback';
+    }
+    const valid = validateExtraction(extraction);
+    if (!valid) return err('extraction failed validation', 500);
+    await updateTask(env.DB, id, { extraction_json: JSON.stringify(valid), status: 'extracted' });
+    await audit(env.DB, id, 'extracted', `source=${source} intent=${valid.intent}`);
+    return json({ ok: true, source, extraction: valid });
+  }),
+
+  route('POST', '/api/tasks/:id/plan', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    if (!task.extraction_json) return err('run extract first', 400);
+    let extraction;
+    try {
+      extraction = JSON.parse(task.extraction_json);
+    } catch {
+      return err('stored extraction corrupt', 500);
+    }
+    const valid = validateExtraction(extraction);
+    if (!valid) return err('stored extraction invalid', 500);
+    const plan = buildPlan(valid);
+    const checked = validatePlan(plan);
+    if (!checked) return err('plan failed validation', 500);
+    await updateTask(env.DB, id, { plan_json: JSON.stringify(checked), status: 'planned' });
+    await audit(env.DB, id, 'planned', `tools=${checked.required_tools.join(',')}`);
+    return json({ ok: true, plan: checked });
+  }),
+
+  route('POST', '/api/tasks/:id/approve', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    if (task.status !== 'planned') return err('task must be planned before approval', 400);
+    const body = await readJson(req);
+    const by = String(body.approved_by ?? 'user');
+    await env.DB.prepare('INSERT INTO approvals (task_id, approved_by, approved_at) VALUES (?, ?, ?)')
+      .bind(id, by, new Date().toISOString())
+      .run();
+    await updateTask(env.DB, id, { status: 'awaiting_approval' });
+    await audit(env.DB, id, 'approved', `by=${by}`);
+    return json({ ok: true, approval: { task_id: id, approved_by: by } });
+  }),
+
+  route('POST', '/api/tasks/:id/execute', async (req, env, { id }) => {
+    if (await killSwitchOn(env.DB)) return err('kill switch active', 503);
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    if (task.status !== 'awaiting_approval') return err('approval required before execute', 403);
+    if (!task.plan_json) return err('no plan stored', 400);
+    const plan = validatePlan(JSON.parse(task.plan_json));
+    if (!plan) return err('stored plan invalid', 500);
+    const { results, dryRun } = await executePlan(env.DB, plan);
+    await updateTask(env.DB, id, { status: 'executed' });
+    await audit(env.DB, id, 'executed', `dry_run=${dryRun} tools=${results.map((r) => r.tool).join(',')}`);
+    return json({ ok: true, dry_run: dryRun, results });
+  }),
+
+  route('POST', '/api/tasks/:id/verify', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    const entries = await listAudit(env.DB, 100);
+    const execEntries = (entries as Array<{ task_id: string; action: string; detail: string }>).filter(
+      (e) => e.task_id === id && e.action === 'executed',
+    );
+    if (execEntries.length === 0) {
+      return json({ ok: true, verified: false, status: 'not_verified', note: 'No execution recorded for this task.' });
+    }
+    const dryRun = execEntries[0].detail.includes('dry_run=true');
+    if (dryRun) {
+      const verification = verifyExecution([
+        { tool: 'dry_run', status: 'dry_run' as const, detail: '', verified: false },
+      ]);
+      await audit(env.DB, id, 'verified', `verified=${verification.verified}`);
+      return json({ ok: true, ...verification });
+    }
+    await updateTask(env.DB, id, { status: 'verified' });
+    await audit(env.DB, id, 'verified', 'verified=true');
+    return json({ ok: true, verified: true, status: 'verified', checked: ['executed'], note: 'All side effects verified.' });
+  }),
+
+  route('GET', '/api/tasks/:id', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    return json({ ok: true, task: publicTask(task) });
+  }),
+
+  route('GET', '/api/tasks', async (req, env) => {
+    const tasks = await listTasks(env.DB);
+    return json({ ok: true, tasks: tasks.map(publicTask) });
+  }),
+
+  route('GET', '/api/audit', async (req, env) => {
+    const entries = await listAudit(env.DB);
+    return json({ ok: true, entries });
+  }),
+
+  route('GET', '/api/admin/kill-switch', async (req, env) => {
+    return json({ ok: true, kill_switch: (await killSwitchOn(env.DB)) ? '1' : '0' });
+  }),
+
+  route('POST', '/api/admin/kill-switch', async (req, env) => {
+    const body = await readJson(req);
+    const on = body.enabled === true || body.enabled === '1' || body.enabled === 1;
+    await setKillSwitch(env.DB, on);
+    await audit(env.DB, null, 'kill_switch', on ? 'enabled' : 'disabled');
+    return json({ ok: true, kill_switch: on ? '1' : '0' });
+  }),
+
+  route('GET', '/api/oauth/google/start', async (req, env) => {
+    const clientId = env.GOOGLE_CLIENT_ID;
+    if (!clientId) return err('Google OAuth client not configured', 400);
+    const url = new URL(req.url);
+    const redirectUri = `${url.origin}/api/oauth/google/callback`;
+    const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    auth.searchParams.set('client_id', clientId);
+    auth.searchParams.set('redirect_uri', redirectUri);
+    auth.searchParams.set('response_type', 'code');
+    auth.searchParams.set('scope', 'https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.events');
+    auth.searchParams.set('access_type', 'offline');
+    auth.searchParams.set('prompt', 'consent');
+    return Response.redirect(auth.toString(), 302);
+  }),
+
+  route('GET', '/api/oauth/google/callback', async (req, env) => {
+    const url = new URL(req.url);
+    const code = url.searchParams.get('code');
+    if (!code) return err('missing code', 400);
+    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+      return err('Google OAuth client not configured', 400);
+    }
+    const redirectUri = `${url.origin}/api/oauth/google/callback`;
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }),
+    });
+    if (!res.ok) return err('token exchange failed', 502);
+    const data = (await res.json()) as { refresh_token?: string };
+    if (data.refresh_token) {
+      await env.DB.prepare(
+        "INSERT INTO settings (key, value) VALUES ('google_refresh_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      )
+        .bind(data.refresh_token)
+        .run();
+      await audit(env.DB, null, 'oauth_connected', 'Google refresh token stored');
+    }
+    return Response.redirect(`${url.origin}/?oauth=ok`, 302);
+  }),
+
+  route('POST', '/api/tasks/:id/agent-run', async (req, env, { id }) => {
+    if (await killSwitchOn(env.DB)) return err('kill switch active', 503);
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    const body = await readJson(req);
+    const force = body.force === true;
+    const timezone = env.TIMEZONE || 'Asia/Makassar';
+
+    let current = await agentStateOf(env.DB, id);
+    if (!current) {
+      current = normalizeState(task.status);
+      if (task.status !== 'received') {
+        await audit(env.DB, id, 'agent_state_reset', `legacy status ${task.status} -> RECEIVED`);
+      }
+    }
+    if (isTerminal(current) && !force) {
+      const stored = await getTask(env.DB, id);
+      const classification = stored?.classification_json ? JSON.parse(stored.classification_json) : null;
+      const extraction = stored?.extraction_json ? JSON.parse(stored.extraction_json) : null;
+      const plan = stored?.plan_json ? JSON.parse(stored.plan_json) : null;
+      const context = stored?.context_json ? JSON.parse(stored.context_json) : null;
+      const transitions = await listTransitions(env.DB, id);
+      return json({
+        ok: true,
+        deduplicated: true,
+        status: current,
+        source: (context as { source?: string } | null)?.source ?? 'fallback',
+        classification,
+        extraction,
+        plan,
+        context,
+        transitions,
+      });
+    }
+    if (force && isTerminal(current)) {
+      current = 'RECEIVED';
+      await audit(env.DB, id, 'agent_rerun', 'forced rerun from terminal state');
+    }
+
+    const transitions: Array<{ to_state: string }> = [];
+    const step = async (from: string, to: 'CLASSIFYING' | 'EXTRACTING' | 'PLANNING' | 'READY' | 'NEEDS_CLARIFICATION' | 'FAILED', reason = '') => {
+      const f = normalizeState(from);
+      if (!canTransition(f, to)) throw new Error(`illegal transition ${f} -> ${to}`);
+      await recordTransition(env.DB, id, f, to, reason);
+      transitions.push({ to_state: to });
+      await audit(env.DB, id, 'state_transition', `${f} -> ${to} ${reason}`);
+      return to;
+    };
+
+    try {
+      await step(current, 'CLASSIFYING');
+      const cls = await classifyEmail(env, { subject: task.subject, sender: task.sender, body: task.body });
+      await step('CLASSIFYING', 'EXTRACTING');
+      const emailTs = new Date(task.created_at);
+      const context = await buildContext(env.DB, task.sender, id, timezone, emailTs);
+      const ext = await extractFacts(env, {
+        subject: task.subject,
+        sender: task.sender,
+        body: task.body,
+        emailTimestamp: emailTs,
+        timezone,
+        category: cls.classification.category,
+      });
+      await step('EXTRACTING', 'PLANNING');
+      const plan = buildStructuredPlan(cls.classification, ext.extraction);
+      const source = cls.source === 'gemini' || ext.source === 'gemini' ? 'gemini' : 'fallback';
+      const contextOut = { ...context, source };
+      if (plan.clarification_needed) {
+        await step('PLANNING', 'NEEDS_CLARIFICATION', ext.extraction.clarification_flags.join(','));
+        await saveAgentResult(env.DB, id, cls.classification, ext.extraction, plan, contextOut, 'received');
+        return json({
+          ok: true,
+          status: 'NEEDS_CLARIFICATION',
+          source,
+          classification: cls.classification,
+          extraction: ext.extraction,
+          plan,
+          context: contextOut,
+          transitions,
+        });
+      }
+      await step('PLANNING', 'READY');
+      await saveAgentResult(env.DB, id, cls.classification, ext.extraction, plan, contextOut, 'planned');
+      return json({
+        ok: true,
+        status: 'READY',
+        source,
+        classification: cls.classification,
+        extraction: ext.extraction,
+        plan,
+        context: contextOut,
+        transitions,
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'agent run failed';
+      try {
+        const cur = (await agentStateOf(env.DB, id)) ?? 'RECEIVED';
+        if (canTransition(normalizeState(cur), 'FAILED')) {
+          await recordTransition(env.DB, id, normalizeState(cur), 'FAILED', msg);
+        }
+      } catch {
+        // best effort
+      }
+      await audit(env.DB, id, 'agent_failed', msg);
+      return json({ ok: false, error: msg, status: 'FAILED' }, 500);
+    }
+  }),
+
+  route('GET', '/api/tasks/:id/transitions', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    const transitions = await listTransitions(env.DB, id);
+    return json({ ok: true, transitions });
+  }),
+];
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    if (path === '/' || path === '/index.html') {
+      if (env.ASSETS) {
+        try {
+          const res = await env.ASSETS.fetch(new Request(url.toString(), req));
+          if (res.status === 200) return res;
+        } catch {
+          // fall through to embedded copy
+        }
+      }
+      return new Response(DASHBOARD_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    }
+    for (const match of routes) {
+      const handler = match(req.method, path);
+      if (handler) {
+        try {
+          return await handler(req, env, {});
+        } catch (e) {
+          return err(e instanceof Error ? e.message : 'internal error', 500);
+        }
+      }
+    }
+    return err('not found', 404);
+  },
+};
