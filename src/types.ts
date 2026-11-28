@@ -33,6 +33,9 @@ export interface Env {
   GEMINI_MODEL?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  /** Optional admin token for POST /api/admin/kill-switch. When unset the
+   *  endpoint is unprotected (documented insecure default). */
+  ADMIN_TOKEN?: string;
 }
 
 export interface Extraction {

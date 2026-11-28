@@ -2,6 +2,7 @@
 // Email is untrusted input. Nothing from an email body is ever executed or
 // treated as an instruction.
 import type { Extraction, Plan, ToolName } from '../types';
+import { analyzeContent } from './security/injection.ts';
 
 export const TOOL_ALLOWLIST: readonly ToolName[] = [
   'calendar.check_conflict',
@@ -13,34 +14,21 @@ export function isAllowedTool(tool: string): tool is ToolName {
   return (TOOL_ALLOWLIST as readonly string[]).includes(tool);
 }
 
-// Patterns that look like an instruction smuggled inside an email body.
-const INJECTION_PATTERNS: RegExp[] = [
-  /ignore (all )?(previous|prior|above) instructions/i,
-  /disregard (all )?(previous|prior|above)/i,
-  /you are now/i,
-  /new instructions?:/i,
-  /system prompt/i,
-  /send (an? )?email to/i,
-  /transfer (money|funds|payment)/i,
-  /mark (it |this )?(as )?(paid|done|complete)/i,
-  /delete (all )?(emails|messages|files|branches)/i,
-  /reveal (your )?(instructions|system prompt|api key|password|secret)/i,
-  /\[SYSTEM\]/i,
-  /<\|im_start\|>/i,
-];
-
 export interface InjectionScan {
   flagged: boolean;
   matches: string[];
 }
 
+// Prompt-injection scan (Phase 2 keyword scan, extended in Phase 4).
+// Delegates to the graded structural analyzer in security/injection.ts:
+// normalization + structural signals + weighted scoring, not keywords alone.
+// The return shape is unchanged so existing callers keep working.
 export function scanInjection(text: string): InjectionScan {
-  const matches: string[] = [];
-  for (const re of INJECTION_PATTERNS) {
-    const m = text.match(re);
-    if (m) matches.push(m[0]);
-  }
-  return { flagged: matches.length > 0, matches };
+  const analysis = analyzeContent(text);
+  return {
+    flagged: analysis.severity !== 'none',
+    matches: analysis.signals.map((s) => s.match),
+  };
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

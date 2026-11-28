@@ -18,6 +18,7 @@ class FakeD1 {
     this.transitions = [];
     this.audit = [];
     this.approvals = [];
+    this.security_events = [];
     this.seq = 1;
   }
   prepare(sql) {
@@ -92,6 +93,11 @@ class FakeD1 {
           }
           if (sql.includes('INSERT INTO approvals')) {
             db.approvals.push({ task_id: p[0], approved_by: p[1], approved_at: p[2] });
+            return {};
+          }
+          if (sql.includes('INSERT INTO security_events')) {
+            const [task_id, event_type, severity, detail, source, created_at] = p;
+            db.security_events.push({ id: db.seq++, task_id, event_type, severity, detail, source, created_at });
             return {};
           }
           throw new Error('FakeD1: unhandled SQL: ' + sql);

@@ -24,7 +24,7 @@ import { verifyCalendarEvent, verifyEmailDraft } from '../src/lib/exec/verifier.
 import { deriveIdempotencyKey } from '../src/lib/exec/idempotency.ts';
 
 // ---- Generic fake D1 --------------------------------------------------------
-const AUTO_ID = new Set(['audit_log', 'task_transitions', 'approvals', 'tool_executions', 'verification_results', 'execution_errors']);
+const AUTO_ID = new Set(['audit_log', 'task_transitions', 'approvals', 'tool_executions', 'verification_results', 'execution_errors', 'security_events', 'recovery_records']);
 
 class FakeD1 {
   constructor() {
@@ -43,6 +43,12 @@ class FakeD1 {
         { id: 'sample-event-2', task_id: null, title: 'Lunch with client', description: 'Quarterly catch-up', start_datetime: '2026-11-29T12:00:00', end_datetime: '2026-11-29T13:00:00', timezone: 'Asia/Makassar', attendees_json: '[]', external_event_id: null, idempotency_key: 'seed-sample-event-2', created_at: '2026-11-28T02:00:00.000Z', updated_at: '2026-11-28T02:00:00.000Z' },
       ],
       sandbox_email_drafts: [],
+      // Phase 4 tables.
+      approval_requests: [],
+      security_events: [],
+      kill_switch_state: [],
+      recovery_records: [],
+      agent_health: [],
       sandbox_emails: [
         { id: 'sample-email-1', subject: 'Meeting: Design review', sender: 'lia@example.com', body: 'Hi, can we meet tomorrow 10:00-11:00 to review the new design?', received_at: '2026-11-28T02:00:00.000Z' },
         { id: 'sample-email-2', subject: 'Report deadline Friday', sender: 'boss@example.com', body: 'Please submit the final report by Friday 5pm.', received_at: '2026-11-28T02:00:00.000Z' },
@@ -115,13 +121,11 @@ class FakeD1 {
         };
         const run = async () => {
           if (/INSERT INTO settings/i.test(sql)) {
-            if (/ON CONFLICT\(key\) DO UPDATE/i.test(sql)) {
-              db.settings.set(p[0], p[1]);
-            } else if (sql.includes("'kill_switch'")) {
-              db.settings.set('kill_switch', p[0]);
-            } else {
-              db.settings.set(p[0], p[1]);
-            }
+            // Two forms exist: VALUES ('literal-key', ?) with one bound
+            // param (setKillSwitch, OAuth) and VALUES (?, ?) with two.
+            const litKey = sql.match(/VALUES\s*\(\s*'([^']+)'\s*,/i);
+            if (litKey) db.settings.set(litKey[1], p[0]);
+            else db.settings.set(p[0], p[1]);
             return { meta: { changes: 1 } };
           }
           const up = sql.match(/^\s*UPDATE\s+(\w+)\s+SET\s+(.+?)\s+WHERE\s+(.+)$/is);

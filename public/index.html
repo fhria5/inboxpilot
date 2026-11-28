@@ -179,6 +179,7 @@
     <div class="header-actions">
       <span id="healthBadge" class="badge">Memeriksa kesehatan&hellip;</span>
       <span id="killBadge" class="badge kill-off">Kill switch: MATI</span>
+      <input type="password" id="adminToken" placeholder="Token admin (bila disetel)" autocomplete="off" title="Disimpan di memori browser saja, tidak pernah disimpan.">
       <button id="killToggleBtn" type="button" class="warn">Aktifkan Kill Switch</button>
     </div>
   </header>
@@ -264,6 +265,27 @@
     <p class="note">Hanya aksi VERIFIED yang dilaporkan selesai. Execute lewat manager: registry &rarr; validasi &rarr; idempotency &rarr; eksekusi &rarr; verifikasi read-back.</p>
   </section>
 
+  <!-- 4b. Keamanan & Keandalan (Fase 4) -->
+  <section class="card">
+    <h2>Keamanan &amp; Keandalan (Fase 4)</h2>
+    <p class="desc">Metrik reliabilitas, rantai audit, security events, dan approval. Kill switch punya dua scope: execution (blokir efek samping) dan account (blokir eksekusi task baru).</p>
+    <div class="row">
+      <button type="button" id="loadMetricsBtn">Muat Metrik</button>
+      <button type="button" id="verifyAuditBtn">Verifikasi Rantai Audit</button>
+      <button type="button" id="loadSecEventsBtn">Lihat Security Events</button>
+    </div>
+    <pre id="secPre"></pre>
+    <label for="approvalTaskId">Task ID (approval / recovery)</label>
+    <input type="text" id="approvalTaskId" placeholder="ID task dari hasil ingest">
+    <div class="row">
+      <button type="button" id="loadApprovalBtn">Lihat Approval</button>
+      <button type="button" id="rejectApprovalBtn">Tolak Approval</button>
+      <button type="button" id="loadRecoveryBtn">Cek Recovery</button>
+    </div>
+    <pre id="approvalPre"></pre>
+    <p class="note">Approval terikat ke payload (hash), kedaluwarsa 24 jam, sekali pakai. Rantai audit memakai SHA-256 berurutan — verifikasi mendeteksi catatan yang diubah, hilang, atau tertukar. Rahasia (API key, token OAuth) tidak pernah ditulis ke log.</p>
+  </section>
+
   <!-- 5. Tasks -->
   <section class="card">
     <h2>Tasks</h2>
@@ -298,6 +320,9 @@
 /* ---------- Helper ---------- */
 async function call(method, path, body) {
   const opts = { method, headers: { "Content-Type": "application/json" } };
+  // Admin token (Fase 4): memory only, sent as a Bearer header when filled.
+  const token = (document.getElementById("adminToken") || {}).value;
+  if (token) opts.headers["Authorization"] = "Bearer " + token;
   if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(path, opts);
   let data;
@@ -400,6 +425,12 @@ async function loadKillSwitch() {
   try {
     const data = await call("GET", "/api/admin/kill-switch");
     killSwitchOn = data && (data.kill_switch === "1" || data.kill_switch === 1 || data.kill_switch === true);
+    if (data && data.account) {
+      killBadge.textContent = "Kill switch: AKTIF (account)";
+    }
+    if (data && data.admin_protected === false) {
+      killBadge.title = "Peringatan: endpoint admin tidak dilindungi ADMIN_TOKEN.";
+    }
     renderKillSwitch();
   } catch (err) {
     killBadge.textContent = "Kill switch: tidak diketahui";
@@ -418,7 +449,7 @@ killToggleBtn.addEventListener("click", async function () {
     if (data && data.ok) {
       killSwitchOn = data.kill_switch === "1" || data.kill_switch === 1 || data.kill_switch === true;
     } else if (data && data.error) {
-      window.alert("Gagal mengubah kill switch: " + data.error);
+      window.alert("Gagal mengubah kill switch: " + data.error + (String(data.error).indexOf("token") !== -1 ? " (token admin salah / wajib — isi kolom Token admin di header)" : ""));
     }
     renderKillSwitch();
   } catch (err) {
@@ -663,6 +694,90 @@ $("loadExecutionsBtn").addEventListener("click", async function () {
     $("execPre").textContent = "Gagal: " + err.message;
   } finally {
     setBusy([$("loadExecutionsBtn")], false);
+  }
+});
+
+/* ---------- Keamanan & Keandalan (Fase 4) ---------- */
+async function loadMetrics() {
+  setBusy([$("loadMetricsBtn")], true);
+  try {
+    const data = await call("GET", "/api/metrics");
+    showJson($("secPre"), data);
+  } catch (err) {
+    showError($("secPre"), err);
+  } finally {
+    setBusy([$("loadMetricsBtn")], false);
+  }
+}
+
+async function verifyAudit() {
+  setBusy([$("verifyAuditBtn")], true);
+  try {
+    const data = await call("GET", "/api/audit/verify");
+    showJson($("secPre"), data);
+  } catch (err) {
+    showError($("secPre"), err);
+  } finally {
+    setBusy([$("verifyAuditBtn")], false);
+  }
+}
+
+async function loadSecEvents() {
+  setBusy([$("loadSecEventsBtn")], true);
+  try {
+    const data = await call("GET", "/api/security/events?limit=20");
+    showJson($("secPre"), data);
+  } catch (err) {
+    showError($("secPre"), err);
+  } finally {
+    setBusy([$("loadSecEventsBtn")], false);
+  }
+}
+
+$("loadMetricsBtn").addEventListener("click", loadMetrics);
+$("verifyAuditBtn").addEventListener("click", verifyAudit);
+$("loadSecEventsBtn").addEventListener("click", loadSecEvents);
+
+$("loadApprovalBtn").addEventListener("click", async function () {
+  const id = $("approvalTaskId").value.trim();
+  if (!id) { $("approvalPre").textContent = "Isi Task ID dulu."; return; }
+  setBusy([$("loadApprovalBtn")], true);
+  try {
+    const data = await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/approval");
+    showJson($("approvalPre"), data);
+  } catch (err) {
+    showError($("approvalPre"), err);
+  } finally {
+    setBusy([$("loadApprovalBtn")], false);
+  }
+});
+
+$("rejectApprovalBtn").addEventListener("click", async function () {
+  const id = $("approvalTaskId").value.trim();
+  if (!id) { $("approvalPre").textContent = "Isi Task ID dulu."; return; }
+  if (!window.confirm("Tolak approval untuk task ini?")) return;
+  setBusy([$("rejectApprovalBtn")], true);
+  try {
+    const data = await call("POST", "/api/tasks/" + encodeURIComponent(id) + "/reject", { rejected_by: "dashboard" });
+    showJson($("approvalPre"), data);
+  } catch (err) {
+    showError($("approvalPre"), err);
+  } finally {
+    setBusy([$("rejectApprovalBtn")], false);
+  }
+});
+
+$("loadRecoveryBtn").addEventListener("click", async function () {
+  const id = $("approvalTaskId").value.trim();
+  if (!id) { $("approvalPre").textContent = "Isi Task ID dulu."; return; }
+  setBusy([$("loadRecoveryBtn")], true);
+  try {
+    const data = await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/recovery");
+    showJson($("approvalPre"), data);
+  } catch (err) {
+    showError($("approvalPre"), err);
+  } finally {
+    setBusy([$("loadRecoveryBtn")], false);
   }
 });
 

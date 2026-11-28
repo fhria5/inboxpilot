@@ -117,12 +117,141 @@ planner never executes anything, and no tool runs without being registered.
   sandbox/live isolation, and the full ingest → agent-run → approve →
   execute → verify flow.
 
+## Phase 4 — Security & Reliability Engine
+
+Built on Phases 1–3; nothing was rewritten. All 36 earlier tests still pass,
+plus 18 new security tests (`test/security.test.mjs`).
+
+### 1. Prompt-injection defense (`src/lib/security/injection.ts`)
+Email bodies, subjects, quoted text and attachments are untrusted data. They
+can never modify system instructions, tool permissions, secrets, or the
+execution mode. Detection combines input normalization (NFKC + zero-width /
+escape stripping) with structural signals — imperative lines, role/authority
+claims, secret-extraction patterns, tool-use requests, exfiltration URLs —
+and weighted scoring (threshold ≥ 3 = high). HIGH severity quarantines the
+task at agent-run (`NEEDS_CLARIFICATION` + `security_quarantine` flag, no
+tools); ingestion is never blocked. Gemini prompts wrap the body in
+`--- BEGIN/END UNTRUSTED EMAIL BODY ---` delimiters with an explicit
+"data only" instruction. Security events are logged to `security_events`.
+
+### 2. Policy engine (`src/lib/security/policy.ts`)
+Deterministic, server-side, evaluated inside the Phase 3 manager immediately
+before every step — no step executes without a policy decision.
+
+| Tool / action | Permission | Mode | Approval | Result |
+|---|---|---|---|---|
+| `get_calendar_events`, `check_availability`, `detect_conflicts`, `get_calendar_event`, `get_email`, `get_email_draft` | read | sandbox / live | no | ALLOWED |
+| `create_calendar_event`, `create_email_draft` | external_write | sandbox / live | valid, unexpired, one-time | ALLOWED |
+| `create_calendar_event`, `create_email_draft` | external_write | sandbox / live | missing / expired / changed payload | NEEDS_APPROVAL (blocked) |
+| any write | any | any | — | DENIED while a kill switch is active |
+| unknown tool (e.g. `gmail.send`, `shell.exec`) | unknown | any | — | DENIED (default deny) |
+
+### 3. Human approval (`src/lib/security/approval.ts`)
+Approval requests (`approval_requests` table) bind a task + action + payload
+hash (SHA-256 of `plan_json + '|' + extraction_json`). TTL 24 h (override
+via `expires_in_seconds` in the approve body), one-time use (marked `used`
+before execution), and payload-integrity verification: if the plan or
+extraction changes after approval, execution is refused with
+`payload changed after approval` and a new approval is required. Email
+content can never approve its own actions — approval is a separate
+human-facing HTTP call. Endpoints: `POST /api/tasks/:id/approve` (also
+approves an existing pending request by `approval_request_id`),
+`POST /api/tasks/:id/approval-requests`, `GET /api/tasks/:id/approval`,
+`POST /api/tasks/:id/reject`. The legacy `approvals` table is still written
+for backward compatibility. State-changing POSTs check the `Origin` header
+when present (same-origin dashboard fetch; mismatched origin → 403, absent
+Origin — curl/tests — allowed). This is a browser-client mitigation, not a
+substitute for authentication.
+
+### 4. Kill switch (`src/lib/security/killswitch.ts`)
+Two scopes, state in D1 (survives Worker restarts):
+- **account** — blocks ingest and agent-run (new task execution stops).
+- **execution** — blocks new side effects; re-checked immediately before
+  every write step (a switch flipped mid-run blocks the *next* step).
+The legacy `settings.kill_switch` key is the execution scope and is kept in
+sync. Activation pauses tasks in `planned`/`awaiting_approval`
+(status → `blocked`, prior status saved in a `recovery_records` entry);
+deactivation restores them. Activation/deactivation are audited.
+`POST /api/admin/kill-switch` requires `ADMIN_TOKEN` (Worker secret,
+`Authorization: Bearer` or `X-Admin-Token`) when configured — 401 otherwise.
+When no token is configured the endpoint still works but logs a security
+event; that is a documented insecure default for single-user demo
+deployments. A completed external side effect cannot be reversed.
+
+### 5. Recovery engine (`src/lib/security/recovery.ts`)
+On workflow restart: retrieves task state, execution records, and
+idempotency records; reconciles uncertain writes by reading the external
+resource back (calendar event / gmail draft) — never by re-executing the
+write. A write that landed is marked `succeeded`; one that did not land is
+marked `failed` and `UNVERIFIED`. Non-idempotent operations are never
+repeated blindly. Recovery records are persisted. Endpoints:
+`GET /api/tasks/:id/recovery` (analysis) and `POST /api/tasks/:id/recover`
+(run + persist). Task status is left unchanged — a human decides the next
+step from the report.
+
+### 6. Retry and timeout (`src/lib/security/retry.ts`)
+Max 3 attempts per step (initial + 2 retries), exponential backoff with
+jitter (base 100 ms, cap 2 s), overall execution deadline 25 s (default).
+Only transient failures are retried: `timeout`, `upstream_error`,
+`rate_limited`. Never retried: validation, permission/policy denial,
+conflict, not-found, unknown tool, dry-run, and unknown codes (fail closed,
+except a clear transport-failure message). Uncertain writes are reconciled
+before any retry.
+
+### 7. Audit integrity (`src/lib/security/audit-chain.ts`, `src/lib/db.ts`)
+Tamper-evident chain on the existing `audit_log` table (extended with
+`seq, actor, event_type, decision, result, previous_hash, event_hash` —
+no duplicate table). Each event is SHA-256 over a canonical JSON
+serialization of the event plus the previous row's hash (`GENESIS` for the
+first). `GET /api/audit/verify` reports `verified`, `checked`,
+`legacy_count` (pre-Phase-4 rows with NULL seq, counted not verified), and
+`issues` (`hash_mismatch`, `missing_sequence`, `broken_link`). This is
+application-level tamper evidence, not absolute immutability — that would
+require an independent external anchor, which this system does not have.
+`src/lib/security/redact.ts` redacts API keys (`AIza…`, `sk-…`), Google
+client secrets (`GOCSPX-…`), refresh tokens (`1//…`), access tokens
+(`ya29.…`), Bearer tokens, and named `key=value` secrets on every audit and
+security-event path; details are truncated to 500 chars.
+
+### 8. Reliability monitor (`src/lib/security/monitor.ts`)
+`GET /api/metrics` — tasks completed/failed/blocked, actions
+completed/failed/timeout/skipped/blocked, unverified actions, retries,
+security rejections, pending approvals, workflow errors, kill-switch state,
+security-event count, audit event/legacy counts. Counters live in
+`agent_health`. No sensitive data is exposed. `GET /api/health` stays
+minimal. The dashboard has a Phase 4 card (metrics, audit-chain verify,
+security events, approval/recovery lookup) and an admin-token field
+(memory only, never persisted).
+
+### Database (`migrations/0004_security_reliability.sql`)
+`approval_requests`, `security_events`, `kill_switch_state`,
+`recovery_records`, `agent_health`, plus `ALTER TABLE audit_log ADD COLUMN`
+for the chain fields and indexes (`idx_audit_seq` UNIQUE, `idx_audit_event_hash`).
+All existing data and migrations are preserved.
+
+### Known limitations (see the delivery report for the full list)
+- `executeActions` called directly (not via HTTP) defaults to a trusted
+  internal approval context; the HTTP route always supplies the real
+  approval state.
+- The admin endpoint is unprotected when `ADMIN_TOKEN` is not configured.
+- The audit chain is tamper-evident, not immutable; no external anchoring.
+- No authentication on read endpoints (`GET /api/tasks`, `/api/audit`,
+  `/api/metrics`) — they expose operational data but no secrets.
+
 ## Security bonus (+4, per Agentware brief)
 
 - **Guardrails** — allowlist of exactly 3 tools; injected email text is data,
-  never an instruction; no `gmail.send` anywhere in the codebase.
-- **Live monitoring** — dashboard with health badge, tasks, audit log.
-- **Kill switch** — D1 `settings.kill_switch` blocks ingest and execute.
+  never an instruction; no `gmail.send` anywhere in the codebase. Phase 4
+  adds graded injection detection (normalization + structure + weighted
+  scoring) with quarantine, a deterministic policy engine (default deny),
+  payload-bound expiring one-time approvals, and a tamper-evident audit
+  chain (SHA-256, `GET /api/audit/verify`).
+- **Live monitoring** — dashboard with health badge, tasks, audit log, plus a
+  Phase 4 card (metrics, audit verification, security events, approvals).
+- **Kill switch** — two scopes in D1 (`kill_switch_state` + legacy
+  `settings.kill_switch`): account blocks new task execution, execution
+  blocks new side effects; activation pauses awaiting tasks, deactivation
+  restores them. Admin mutation requires `ADMIN_TOKEN` when configured.
 - **Audit trail** — every state transition and action in D1 (`audit_log`,
   `task_transitions`); exportable via `GET /api/audit` and
   `GET /api/tasks/:id/transitions`.

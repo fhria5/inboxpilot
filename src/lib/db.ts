@@ -1,5 +1,7 @@
 // D1 helpers: tasks + audit log.
 import type { TaskRow } from '../types';
+import { computeEventHash } from './security/audit-chain.ts';
+import { redactSecrets } from './security/redact.ts';
 
 export function nowIso(): string {
   return new Date().toISOString();
@@ -56,11 +58,57 @@ export async function updateTask(
   await db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).bind(...values).run();
 }
 
-export async function audit(db: D1Database, taskId: string | null, action: string, detail = ''): Promise<void> {
-  await db
-    .prepare('INSERT INTO audit_log (task_id, action, detail, created_at) VALUES (?, ?, ?, ?)')
-    .bind(taskId, action, detail, nowIso())
-    .run();
+// Audit trail (Phase 1 + Phase 4 chain). Detail is redacted (no secrets) and
+// truncated before storage. Each row extends the tamper-evident chain:
+// seq + SHA-256 over a canonical serialization of the event plus the
+// previous row's hash ('GENESIS' for the first chained row). A single
+// retry guards the seq read-then-insert against a concurrent writer.
+// New columns are appended after (task_id, action, detail, created_at) so
+// test fakes that destructure the first four bind params keep working.
+export async function audit(
+  db: D1Database,
+  taskId: string | null,
+  action: string,
+  detail = '',
+  opts: { actor?: string; eventType?: string; decision?: string; result?: string } = {},
+): Promise<void> {
+  const clean = redactSecrets(String(detail ?? '')).slice(0, 500);
+  const timestamp = nowIso();
+  const actor = opts.actor ?? 'system';
+  const eventType = opts.eventType ?? 'task';
+  const decision = opts.decision ?? '';
+  const result = opts.result ?? '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const last = await db
+      .prepare('SELECT seq, event_hash FROM audit_log ORDER BY seq DESC LIMIT 1')
+      .bind()
+      .first<{ seq: number | null; event_hash: string | null }>();
+    const seq = (last?.seq ?? 0) + 1;
+    const previous_hash = last?.event_hash ?? 'GENESIS';
+    const event_hash = await computeEventHash({
+      seq,
+      timestamp,
+      actor,
+      task_id: taskId,
+      event_type: eventType,
+      action,
+      decision,
+      result,
+      detail: clean,
+      previous_hash,
+    });
+    try {
+      await db
+        .prepare(
+          'INSERT INTO audit_log (task_id, action, detail, created_at, seq, actor, event_type, decision, result, previous_hash, event_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(taskId, action, clean, timestamp, seq, actor, eventType, decision, result, previous_hash, event_hash)
+        .run();
+      return;
+    } catch (e) {
+      if (attempt === 1) throw e;
+    }
+  }
 }
 
 export async function listAudit(db: D1Database, limit = 100): Promise<unknown[]> {

@@ -6,7 +6,7 @@ export function buildStructuredPlan(
   classification: Classification,
   extraction: Extraction,
 ): StructuredPlan {
-  if (classification.category === 'spam') {
+  if (classification.category === 'spam' && !extraction.clarification_flags.includes('security_quarantine')) {
     const plan = {
       summary: 'Spam — no action, quarantined.',
       required_tools: [],
@@ -25,6 +25,11 @@ export function buildStructuredPlan(
     }
     if (extraction.clarification_flags.includes('missing_time')) {
       questions.push('At what time?');
+    }
+    if (extraction.clarification_flags.includes('security_quarantine')) {
+      questions.push(
+        'This email contains content that looks like an instruction injection. No automated action will be taken — please review it manually.',
+      );
     }
     if (questions.length === 0) questions.push('Could you clarify the request?');
     const plan = {

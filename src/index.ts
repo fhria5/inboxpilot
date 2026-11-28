@@ -1,6 +1,7 @@
 // InboxPilot — Cloudflare Worker entry point (fresh implementation).
-// Routes: Phase 1 classic flow + Phase 2 Agent Core. No side effects in
-// agent-run. Email is untrusted input throughout.
+// Routes: Phase 1 classic flow + Phase 2 Agent Core + Phase 3 execution +
+// Phase 4 security & reliability. No side effects in agent-run. Email is
+// untrusted input throughout; approval endpoints are human-facing only.
 import type { Env, TaskRow } from './types';
 import {
   audit,
@@ -13,7 +14,7 @@ import {
   publicTask,
   updateTask,
 } from './lib/db.ts';
-import { killSwitchOn, scanInjection, setKillSwitch, validateExtraction, validatePlan } from './lib/safety.ts';
+import { validateExtraction, validatePlan } from './lib/safety.ts';
 import { extractDeterministic, extractWithGemini } from './lib/gemini.ts';
 import { buildPlan } from './lib/planner.ts';
 import { verifyExecution } from './lib/tools.ts';
@@ -27,6 +28,27 @@ import { boundBody, buildContext } from './lib/agent/context.ts';
 import { buildStructuredPlan } from './lib/agent/planner.ts';
 import { canTransition, isTerminal, normalizeState } from './lib/agent/stateMachine.ts';
 import { agentStateOf, listTransitions, recordTransition, saveAgentResult } from './lib/agent/repository.ts';
+import { analyzeContent } from './lib/security/injection.ts';
+import {
+  approveApprovalRequest,
+  computePayloadHash,
+  createApprovalRequest,
+  getLatestApprovalRequest,
+  rejectApprovalRequest,
+  supersedeTaskApprovals,
+  verifyTaskApproval,
+} from './lib/security/approval.ts';
+import {
+  checkSameOrigin,
+  getKillSwitchState,
+  isAccountBlocked,
+  isExecutionBlocked,
+  requireAdmin,
+  setKillSwitchState,
+} from './lib/security/killswitch.ts';
+import { analyzeRecovery, runRecovery } from './lib/security/recovery.ts';
+import { collectMetrics, listSecurityEvents, logSecurityEvent } from './lib/security/monitor.ts';
+import { verifyAuditChain } from './lib/security/audit-chain.ts';
 import { DASHBOARD_HTML } from './dashboard.ts';
 
 type Handler = (req: Request, env: Env, params: Record<string, string>) => Promise<Response>;
@@ -40,6 +62,26 @@ function json(data: unknown, status = 200): Response {
 
 function err(message: string, status = 400): Response {
   return json({ ok: false, error: message }, status);
+}
+
+/** Tool names declared by a stored plan (structured required_tools or
+ *  legacy actions), for binding an approval request to its payload. */
+function planToolNames(planJson: string | null): string[] {
+  try {
+    const p = JSON.parse(planJson ?? 'null') as {
+      required_tools?: unknown;
+      actions?: Array<{ tool?: unknown }>;
+    };
+    if (Array.isArray(p?.required_tools)) {
+      return (p.required_tools as unknown[]).filter((t): t is string => typeof t === 'string');
+    }
+    if (Array.isArray(p?.actions)) {
+      return p.actions.map((a) => String(a.tool ?? '')).filter(Boolean);
+    }
+  } catch {
+    // Corrupt plan: no tools declared; the execute path rejects it anyway.
+  }
+  return [];
 }
 
 async function readJson(req: Request): Promise<Record<string, unknown>> {
@@ -71,10 +113,13 @@ const routes = [
   }),
 
   route('POST', '/api/ingest', async (req, env) => {
-    if (await killSwitchOn(env.DB)) return err('kill switch active', 503);
+    // Account-level kill switch stops new task execution; the execution
+    // scope alone does not block intake (ingest is storage, not a side
+    // effect).
+    if (await isAccountBlocked(env.DB)) return err('kill switch active (account)', 503);
     const body = await readJson(req);
-    const subject = String(body.subject ?? '');
-    const sender = String(body.from ?? body.sender ?? '');
+    const subject = String(body.subject ?? '').slice(0, 500);
+    const sender = String(body.from ?? body.sender ?? '').slice(0, 254);
     const rawBody = String(body.body ?? '');
     const key = String(body.idempotency_key ?? '');
     if (!key || !subject || !sender) return err('idempotency_key, subject and from are required');
@@ -84,10 +129,19 @@ const routes = [
     }
     const id = newTaskId();
     await insertTask(env.DB, { id, idempotency_key: key, subject, sender, body: boundBody(rawBody), status: 'received' });
-    const scan = scanInjection(rawBody);
-    await audit(env.DB, id, 'email_received', `subject=${subject} injection_flagged=${scan.flagged}`);
-    if (scan.flagged) {
-      await audit(env.DB, id, 'injection_flagged', scan.matches.join('; '));
+    // Phase 4: graded injection analysis (normalization + structure +
+    // weighted scoring) with a security event for anything suspicious.
+    // Ingest itself is never blocked — the task is quarantined at agent-run.
+    const analysis = analyzeContent(rawBody);
+    await audit(env.DB, id, 'email_received', `subject=${subject} injection_flagged=${analysis.severity !== 'none'} injection_severity=${analysis.severity}`);
+    if (analysis.severity !== 'none') {
+      await audit(env.DB, id, 'injection_flagged', analysis.signals.map((s) => `${s.category}:${s.match}`).join('; '));
+      await logSecurityEvent(env.DB, {
+        taskId: id,
+        eventType: 'prompt_injection',
+        severity: analysis.severity === 'high' ? 'high' : 'low',
+        detail: `signals: ${analysis.signals.map((s) => s.category).join(',')}`,
+      });
     }
     const task = await getTask(env.DB, id);
     return json({ ok: true, task: publicTask(task as TaskRow) }, 201);
@@ -133,23 +187,140 @@ const routes = [
   route('POST', '/api/tasks/:id/approve', async (req, env, { id }) => {
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
-    if (task.status !== 'planned') return err('task must be planned before approval', 400);
+    if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
+    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const by = String(body.approved_by ?? 'user');
+    const expiresInSeconds = typeof body.expires_in_seconds === 'number' ? body.expires_in_seconds : undefined;
+    let request;
+    if (typeof body.approval_request_id === 'string') {
+      // Approve an existing pending request (created via /approval-requests).
+      const r = await approveApprovalRequest(env.DB, body.approval_request_id, by);
+      if (!r.ok) return err(r.reason ?? 'cannot approve', 400);
+      request = r.request as NonNullable<typeof r.request>;
+    } else {
+      // Fresh approval cycle, bound to this task's current payload: any
+      // open request is superseded, then a new one is created and approved.
+      await supersedeTaskApprovals(env.DB, id);
+      const payloadHash = await computePayloadHash(task.plan_json, task.extraction_json);
+      const created = await createApprovalRequest(env.DB, {
+        taskId: id,
+        action: 'execute_plan',
+        toolNames: planToolNames(task.plan_json),
+        payloadHash,
+        requestedBy: by,
+        expiresInSeconds,
+      });
+      const r = await approveApprovalRequest(env.DB, created.id, by);
+      if (!r.ok) return err(r.reason ?? 'cannot approve', 400);
+      request = r.request as NonNullable<typeof r.request>;
+    }
+    // Backward compatibility: the legacy approvals table still gets a row.
     await env.DB.prepare('INSERT INTO approvals (task_id, approved_by, approved_at) VALUES (?, ?, ?)')
       .bind(id, by, new Date().toISOString())
       .run();
     await updateTask(env.DB, id, { status: 'awaiting_approval' });
-    await audit(env.DB, id, 'approved', `by=${by}`);
-    return json({ ok: true, approval: { task_id: id, approved_by: by } });
+    await audit(env.DB, id, 'approved', `by=${by} request=${request.id} expires=${request.expires_at}`);
+    return json({ ok: true, approval: { task_id: id, approved_by: by, approval_request_id: request.id, expires_at: request.expires_at } });
+  }),
+
+  route('POST', '/api/tasks/:id/approval-requests', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
+    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    const body = await readJson(req);
+    const requestedBy = String(body.requested_by ?? 'user');
+    const expiresInSeconds = typeof body.expires_in_seconds === 'number' ? body.expires_in_seconds : undefined;
+    const payloadHash = await computePayloadHash(task.plan_json, task.extraction_json);
+    const request = await createApprovalRequest(env.DB, {
+      taskId: id,
+      action: 'execute_plan',
+      toolNames: planToolNames(task.plan_json),
+      payloadHash,
+      requestedBy,
+      expiresInSeconds,
+    });
+    await audit(env.DB, id, 'approval_requested', `request=${request.id} expires=${request.expires_at}`);
+    return json({ ok: true, approval_request: request }, 201);
+  }),
+
+  route('GET', '/api/tasks/:id/approval', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    const request = await getLatestApprovalRequest(env.DB, id);
+    return json({ ok: true, approval_request: request });
+  }),
+
+  route('POST', '/api/tasks/:id/reject', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    const body = await readJson(req);
+    const by = String(body.rejected_by ?? 'user');
+    let request;
+    if (typeof body.approval_request_id === 'string') {
+      const r = await rejectApprovalRequest(env.DB, body.approval_request_id, by);
+      if (!r.ok) return err(r.reason ?? 'cannot reject', 400);
+      request = r.request;
+    } else {
+      const latest = await getLatestApprovalRequest(env.DB, id);
+      if (!latest || latest.status !== 'pending') return err('no pending approval request', 400);
+      const r = await rejectApprovalRequest(env.DB, latest.id, by);
+      if (!r.ok) return err(r.reason ?? 'cannot reject', 400);
+      request = r.request;
+    }
+    await audit(env.DB, id, 'approval_rejected', `by=${by} request=${request?.id}`);
+    return json({ ok: true, approval_request: request });
+  }),
+
+  route('GET', '/api/tasks/:id/recovery', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    const analysis = await analyzeRecovery(env.DB, id);
+    if (!analysis) return err('task not found', 404);
+    return json({ ok: true, recovery: analysis });
+  }),
+
+  route('POST', '/api/tasks/:id/recover', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
+    const mode = getExecutionMode(env);
+    const result = await runRecovery(env.DB, id, mode, env);
+    if (!result) return err('task not found', 404);
+    await audit(env.DB, id, 'recovery_run', `safe_to_resume=${result.safe_to_resume} reconciled=${result.reconciled.length} unresolved=${result.unresolved.length}`);
+    return json({ ok: true, recovery: result });
+  }),
+
+  route('GET', '/api/audit/verify', async (req, env) => {
+    const verification = await verifyAuditChain(env.DB);
+    return json({ ok: true, ...verification });
+  }),
+
+  route('GET', '/api/metrics', async (req, env) => {
+    const metrics = await collectMetrics(env.DB);
+    return json({ ok: true, metrics });
+  }),
+
+  route('GET', '/api/security/events', async (req, env) => {
+    const url = new URL(req.url);
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? '50') || 50));
+    const events = await listSecurityEvents(env.DB, limit);
+    return json({ ok: true, events });
   }),
 
   route('POST', '/api/tasks/:id/execute', async (req, env, { id }) => {
-    if (await killSwitchOn(env.DB)) return err('kill switch active', 503);
+    if (await isExecutionBlocked(env.DB)) return err('kill switch active', 503);
+    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'awaiting_approval') return err('approval required before execute', 403);
     if (!task.plan_json) return err('no plan stored', 400);
+    // Phase 4: the approval must be valid, unexpired, and bound to the
+    // task's current payload. The manager re-verifies and consumes it.
+    const approval = await verifyTaskApproval(env.DB, task);
+    if (!approval.valid) return err(`approval invalid: ${approval.reason}`, 403);
     let rawPlan: unknown;
     try {
       rawPlan = JSON.parse(task.plan_json);
@@ -270,15 +441,43 @@ const routes = [
   }),
 
   route('GET', '/api/admin/kill-switch', async (req, env) => {
-    return json({ ok: true, kill_switch: (await killSwitchOn(env.DB)) ? '1' : '0' });
+    const state = await getKillSwitchState(env.DB);
+    return json({
+      ok: true,
+      kill_switch: state.execution ? '1' : '0',
+      account: state.account,
+      execution: state.execution,
+      admin_protected: !!env.ADMIN_TOKEN,
+    });
   }),
 
   route('POST', '/api/admin/kill-switch', async (req, env) => {
+    const admin = requireAdmin(req, env);
+    if (!admin.ok) return err(admin.error ?? 'admin token required', admin.status ?? 401);
+    if (!checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const on = body.enabled === true || body.enabled === '1' || body.enabled === 1;
-    await setKillSwitch(env.DB, on);
-    await audit(env.DB, null, 'kill_switch', on ? 'enabled' : 'disabled');
-    return json({ ok: true, kill_switch: on ? '1' : '0' });
+    const scope = body.scope === 'account' ? 'account' : 'execution';
+    const actor = String(body.actor ?? 'admin');
+    const reason = String(body.reason ?? '');
+    const change = await setKillSwitchState(env.DB, scope, on, actor, reason);
+    if (admin.unprotected) {
+      await logSecurityEvent(env.DB, {
+        eventType: 'admin_unprotected',
+        severity: 'medium',
+        detail: `kill-switch ${scope} ${on ? 'enabled' : 'disabled'} without ADMIN_TOKEN configured`,
+      });
+    }
+    return json({
+      ok: true,
+      kill_switch: change.enabled ? '1' : '0',
+      scope: change.scope,
+      enabled: change.enabled,
+      state_persisted: change.state_persisted,
+      paused: change.paused,
+      restored: change.restored,
+      admin_protected: !admin.unprotected,
+    });
   }),
 
   route('GET', '/api/oauth/google/start', async (req, env) => {
@@ -329,7 +528,7 @@ const routes = [
   }),
 
   route('POST', '/api/tasks/:id/agent-run', async (req, env, { id }) => {
-    if (await killSwitchOn(env.DB)) return err('kill switch active', 503);
+    if (await isAccountBlocked(env.DB)) return err('kill switch active (account)', 503);
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     const body = await readJson(req);
@@ -391,6 +590,17 @@ const routes = [
         timezone,
         category: cls.classification.category,
       });
+      // Phase 4: HIGH-severity injection content quarantines the task —
+      // the plan becomes a clarification plan with a security flag and no
+      // tools. Ingest is never blocked; the human reviews it manually.
+      const contentAnalysis = analyzeContent(`${task.subject}\n${task.body}`);
+      if (contentAnalysis.severity === 'high') {
+        ext.extraction.needs_clarification = true;
+        if (!ext.extraction.clarification_flags.includes('security_quarantine')) {
+          ext.extraction.clarification_flags.push('security_quarantine');
+        }
+        await audit(env.DB, id, 'security_quarantine', `signals=${contentAnalysis.signals.map((s) => s.category).join(',')}`);
+      }
       await step('EXTRACTING', 'PLANNING');
       const plan = buildStructuredPlan(cls.classification, ext.extraction);
       const source = cls.source === 'gemini' || ext.source === 'gemini' ? 'gemini' : 'fallback';

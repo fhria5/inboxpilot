@@ -1,10 +1,18 @@
-// Execution manager (Phase 3): the only path from an approved plan to a
-// side effect. The planner never executes anything; every step here is
-// registry-checked, argument-validated, permission-checked, idempotency-
-// claimed, executed in order, recorded, and independently verified.
-// Unknown tools, invalid args, and unapproved writes are refused.
+// Execution manager (Phase 3 + Phase 4 policy/retry layer): the only path
+// from an approved plan to a side effect. The planner never executes
+// anything; every step here is registry-checked, argument-validated,
+// policy-checked, idempotency-claimed, executed in order, recorded, and
+// independently verified. Unknown tools, invalid args, policy denials, and
+// unapproved writes are refused. Retries are classified (only transient
+// failures), bounded (max 3 attempts), and back off with jitter under an
+// overall execution deadline.
 import { audit, updateTask } from '../db.ts';
 import { killSwitchOn } from '../safety.ts';
+import { evaluatePolicy } from '../security/policy.ts';
+import { classifyRetry, backoffDelayMs, MAX_ATTEMPTS_DEFAULT, MAX_OVERALL_MS_DEFAULT, BACKOFF_BASE_MS } from '../security/retry.ts';
+import { isExecutionBlocked } from '../security/killswitch.ts';
+import { verifyTaskApproval, markApprovalUsed } from '../security/approval.ts';
+import { bumpCounter, logSecurityEvent } from '../security/monitor.ts';
 import type { Env, Plan, TaskRow } from '../../types.ts';
 import type { StructuredPlan } from '../agent/schemas.ts';
 import {
@@ -73,8 +81,17 @@ export interface ManagerOptions {
   adapters?: Adapters;
   /** Test override: per-tool timeout in ms (defaults to the registry value). */
   timeoutMs?: number;
-  /** Test override: max attempts per step (default 2). */
+  /** Test override: max attempts per step (default 3 = initial + 2 retries). */
   maxAttempts?: number;
+  /** Approval context for policy evaluation. When absent, direct internal
+   *  calls are treated as trusted (the HTTP route always supplies the real
+   *  approval state); this layering is a known limitation, documented in
+   *  the README. */
+  approval?: { valid: boolean };
+  /** Test override: overall execution deadline in ms (default 25_000). */
+  maxOverallMs?: number;
+  /** Test override: backoff base in ms (default 100). */
+  backoffBaseMs?: number;
 }
 
 export interface MaterializeInput {
@@ -228,6 +245,8 @@ interface StepContext {
   adapters: Adapters;
   timeoutMs?: number;
   maxAttempts: number;
+  approvalValid: boolean;
+  backoffBaseMs: number;
 }
 
 async function reconcileAfterTimeout(
@@ -318,6 +337,27 @@ async function runOneStep(
     return finish({ status: 'blocked', error: validated.reason });
   }
   const args = validated.args;
+
+  // Phase 4 policy gate: no step executes without a policy decision.
+  // Kill switch is re-checked immediately before every write step.
+  const killBlocked = def.permission_level !== 'read' && (await isExecutionBlocked(ctx.db));
+  const policy = evaluatePolicy({
+    tool: resolved,
+    mode: ctx.mode,
+    approvalValid: ctx.approvalValid,
+    killSwitchActive: killBlocked,
+  });
+  if (policy.result !== 'ALLOWED') {
+    await logSecurityEvent(ctx.db, {
+      taskId: ctx.taskId,
+      eventType: 'policy_denied',
+      severity: policy.result === 'DENIED' ? 'medium' : 'low',
+      detail: `${resolved}: ${policy.reason}`,
+    });
+    await bumpCounter(ctx.db, 'security_rejections');
+    await recordExecutionError(ctx.db, { task_id: ctx.taskId, tool_name: resolved, error_code: 'policy_denied', message: policy.reason, retryable: false });
+    return finish({ status: 'blocked', error: policy.reason });
+  }
 
   // Idempotency: only write tools carry a key; reads are naturally safe.
   const needsKey = def.idempotency_requirement === 'required';
@@ -415,16 +455,23 @@ async function runOneStep(
         // Sandbox miss: the write did not land, so a retry with the same
         // idempotency key is safe.
       }
-      if (!lastError.retryable || attempt === maxAttempts) {
+      // Phase 4 retry classification: only transient failures are retried.
+      // Permission/policy denials, validation failures, conflicts, and
+      // unknown codes fail closed with no retry.
+      const classification = classifyRetry(lastError.code, lastError.message);
+      if (!classification.retryable || attempt === maxAttempts) {
         if (key) await completeIdempotency(ctx.db, key, 'failed', null);
-        await recordExecutionError(ctx.db, { task_id: ctx.taskId, tool_name: resolved, error_code: lastError.code, message: lastError.message, retryable: lastError.retryable });
+        await recordExecutionError(ctx.db, { task_id: ctx.taskId, tool_name: resolved, error_code: lastError.code, message: lastError.message, retryable: classification.retryable });
         return finish({
           status: lastError.code === 'timeout' ? 'timeout' : 'error',
           verification: 'not_verified',
           error: lastError.message,
         });
       }
-      // Retryable error with attempts left: loop (same idempotency key).
+      // Retryable error with attempts left: exponential backoff with jitter
+      // (same idempotency key, so a repeat is still a single side effect).
+      await bumpCounter(ctx.db, 'retries');
+      await sleep(backoffDelayMs(attempt, ctx.backoffBaseMs));
     }
   }
   return finish({ status: 'error', verification: 'not_verified', error: lastError?.message ?? 'Execution failed.' });
@@ -556,16 +603,25 @@ export async function executeActions(
     mode: adapters.mode,
     adapters,
     timeoutMs: options.timeoutMs,
-    maxAttempts: options.maxAttempts ?? 2,
+    maxAttempts: options.maxAttempts ?? MAX_ATTEMPTS_DEFAULT,
+    approvalValid: options.approval?.valid ?? true,
+    backoffBaseMs: options.backoffBaseMs ?? BACKOFF_BASE_MS,
   };
+  const maxOverallMs = options.maxOverallMs ?? MAX_OVERALL_MS_DEFAULT;
+  const startedAt = Date.now();
   const steps: ManagerStep[] = [];
   let stopped = false;
+  let deadlineExceeded = false;
   for (let i = 0; i < actions.length; i++) {
+    if (!stopped && Date.now() - startedAt >= maxOverallMs) {
+      deadlineExceeded = true;
+      stopped = true;
+    }
     if (stopped) {
       const skipped: ManagerStep = {
         step_index: i, tool: actions[i].tool, resolved_tool: resolveToolName(actions[i].tool),
         status: 'skipped', verification: 'not_verified', result_reference: null,
-        error: 'Skipped: an earlier step failed.', duration_ms: 0,
+        error: deadlineExceeded ? 'Skipped: overall execution deadline exceeded.' : 'Skipped: an earlier step failed.', duration_ms: 0,
       };
       await recordToolExecution(db, {
         task_id: taskId, tool_name: actions[i].tool, step_index: i,
@@ -649,12 +705,32 @@ export async function executeApprovedPlan(
       }],
     };
   }
+  // Phase 4: the approval must exist, be unexpired, and still match the
+  // task's current payload hash. It is consumed (one-time use) before any
+  // side effect runs.
+  const approval = await verifyTaskApproval(db, task);
+  if (!approval.valid) {
+    await audit(db, task.id, 'approval_rejected', approval.reason);
+    return {
+      task_id: task.id,
+      mode: getExecutionMode(env),
+      overall: 'failed',
+      verified: false,
+      dry_run: false,
+      steps: [{
+        step_index: 0, tool: '', resolved_tool: null, status: 'blocked',
+        verification: 'not_verified', result_reference: null,
+        error: `approval invalid: ${approval.reason}`, duration_ms: 0,
+      }],
+    };
+  }
+  if (approval.request) await markApprovalUsed(db, approval.request.id);
   const timezone = env.TIMEZONE || 'Asia/Makassar';
   const actions =
     input.kind === 'structured'
       ? materializeStructuredPlan(input.plan, input.extraction, { subject: task.subject, sender: task.sender, timezone })
       : normalizeLegacyPlan(input.plan, task, timezone);
-  const report = await executeActions(env, task.id, actions, options);
+  const report = await executeActions(env, task.id, actions, { ...options, approval: { valid: true } });
   if (report.overall === 'completed') {
     await updateTask(db, task.id, { status: 'verified' });
     await audit(db, task.id, 'executed', `mode=${report.mode} verified=true steps=${report.steps.length}`);
