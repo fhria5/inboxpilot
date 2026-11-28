@@ -2,350 +2,823 @@
 <html lang="id">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>InboxPilot — Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="INBOX SENTINEL — pusat operasi agen email otonom. Semua angka berasal dari API backend, tanpa angka buatan.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1522'/%3E%3Ctext x='16' y='21' font-size='13' font-weight='700' text-anchor='middle' fill='%2322d3ee' font-family='sans-serif'%3EIS%3C/text%3E%3C/svg%3E">
+<title>INBOX SENTINEL — Operations Center</title>
 <style>
-  :root {
-    --bg: #0b0f14;
-    --surface: #131a22;
-    --surface-2: #1a232e;
-    --border: #26313e;
-    --text: #e6edf3;
-    --muted: #8b98a5;
-    --accent: #2f81f7;
-    --accent-hover: #1f6feb;
-    --success: #3fb950;
-    --danger: #f85149;
-    --warning: #d29922;
-    --radius: 10px;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    font-size: 15px;
-    line-height: 1.55;
-    padding: 24px 16px 48px;
-  }
-  .wrap { max-width: 960px; margin: 0 auto; }
+/* ============ Design tokens: Premium AI Operations Center (dark-first) ============ */
+:root {
+  color-scheme: dark;
+  --bg: #060a11;
+  --bg-2: #0a101a;
+  --surface: #0d1522;
+  --surface-2: #111d2e;
+  --surface-3: #16233a;
+  --border: #1c2b3f;
+  --border-strong: #2a3d55;
+  --text: #e8eef5;
+  --muted: #93a1b3;
+  --faint: #64748b;
+  --cyan: #22d3ee;
+  --cyan-dim: rgba(34, 211, 238, 0.12);
+  --emerald: #34d399;
+  --emerald-dim: rgba(52, 211, 153, 0.12);
+  --amber: #fbbf24;
+  --amber-dim: rgba(251, 191, 36, 0.12);
+  --red: #f87171;
+  --coral: #fb7185;
+  --red-dim: rgba(248, 113, 113, 0.12);
+  --blue: #38bdf8;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --target: 40px;
+  --sidebar-w: 248px;
+  --sidebar-w-collapsed: 68px;
+  --topbar-h: 60px;
+  accent-color: var(--cyan);
+  scrollbar-color: #2a3d55 var(--bg);
+}
+@media (pointer: coarse) { :root { --target: 44px; } }
 
-  /* Header */
-  header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 24px;
-    padding-bottom: 20px;
-    border-bottom: 1px solid var(--border);
-  }
-  header h1 { font-size: 28px; letter-spacing: -0.5px; }
-  header p { color: var(--muted); margin-top: 4px; }
-  .header-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .badge {
-    display: inline-block;
-    padding: 4px 12px;
-    border-radius: 999px;
-    font-size: 13px;
-    font-weight: 600;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--muted);
-  }
-  .badge.ok { color: var(--success); border-color: var(--success); }
-  .badge.down { color: var(--danger); border-color: var(--danger); }
-  .badge.kill-on { color: var(--danger); border-color: var(--danger); }
-  .badge.kill-off { color: var(--success); border-color: var(--success); }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-padding-top: calc(var(--topbar-h) + 16px); }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: break-word;
+  min-height: 100dvh;
+}
+h1, h2, h3 { text-wrap: balance; line-height: 1.25; }
+p, li { text-wrap: pretty; }
+a { color: var(--cyan); overflow-wrap: anywhere; }
+code { overflow-wrap: anywhere; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.9em; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 4px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
 
-  /* Cards */
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 20px;
-    margin-bottom: 20px;
-  }
-  .card h2 { font-size: 18px; margin-bottom: 4px; }
-  .card .desc { color: var(--muted); font-size: 14px; margin-bottom: 16px; }
+/* ============ App shell ============ */
+.app { display: flex; min-height: 100dvh; }
 
-  /* Forms */
-  label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 4px; }
-  label:first-of-type { margin-top: 0; }
-  input[type="text"], input[type="email"], textarea {
-    width: 100%;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    color: var(--text);
-    font: inherit;
-    padding: 9px 12px;
-    outline: none;
-  }
-  input:focus, textarea:focus { border-color: var(--accent); }
-  textarea { min-height: 120px; resize: vertical; }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
-  .row .grow { flex: 1; min-width: 180px; }
+/* Sidebar */
+.sidebar {
+  position: fixed; inset-block: 0; inset-inline-start: 0;
+  width: var(--sidebar-w);
+  background: var(--bg-2);
+  border-inline-end: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  z-index: 40;
+  transition: transform 0.2s ease, width 0.2s ease;
+}
+.brand {
+  display: flex; align-items: center; gap: 12px;
+  padding: 18px 18px 14px;
+  border-bottom: 1px solid var(--border);
+  min-height: var(--topbar-h);
+}
+.brand-mark {
+  flex: none; width: 36px; height: 36px; border-radius: 10px;
+  background: var(--cyan-dim);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  display: grid; place-items: center;
+  color: var(--cyan); font-weight: 800; font-size: 15px; letter-spacing: 0.5px;
+}
+.brand-name { font-size: 15px; font-weight: 700; letter-spacing: 0.4px; white-space: nowrap; }
+.brand-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.nav { padding: 12px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; flex: 1; }
+.nav-label {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--faint); padding: 14px 10px 6px;
+}
+.nav-item {
+  display: flex; align-items: center; gap: 12px;
+  min-height: var(--target);
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px;
+  border: 1px solid transparent; background: none; width: 100%; text-align: start;
+}
+.nav-item:hover { color: var(--text); background: var(--surface-2); }
+.nav-item.active { color: var(--cyan); background: var(--cyan-dim); border-color: rgba(34, 211, 238, 0.25); }
+.nav-item .ico { flex: none; width: 20px; text-align: center; font-size: 16px; }
+.nav-item .badge-count {
+  margin-inline-start: auto; min-width: 20px; height: 20px; padding: 0 6px;
+  border-radius: 999px; background: var(--amber-dim); color: var(--amber);
+  font-size: 11px; font-weight: 700; display: grid; place-items: center;
+}
+.sidebar-foot { padding: 14px 18px; border-top: 1px solid var(--border); font-size: 12px; color: var(--faint); }
+.sidebar-toggle {
+  position: absolute; inset-block-start: 12px; inset-inline-end: -14px;
+  width: 28px; height: 28px; border-radius: 50%;
+  background: var(--surface-3); border: 1px solid var(--border-strong); color: var(--muted);
+  display: grid; place-items: center; font-size: 13px; z-index: 41;
+}
+body.sb-collapsed .sidebar { width: var(--sidebar-w-collapsed); }
+body.sb-collapsed .brand-name, body.sb-collapsed .brand-sub,
+body.sb-collapsed .nav-item span.lbl, body.sb-collapsed .nav-label,
+body.sb-collapsed .sidebar-foot, body.sb-collapsed .nav-item .badge-count { display: none; }
+body.sb-collapsed .nav-item { justify-content: center; padding-inline: 0; }
+body.sb-collapsed .main { margin-inline-start: var(--sidebar-w-collapsed); }
+.nav-scrim { display: none; }
 
-  /* Buttons */
-  button {
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    color: var(--text);
-    padding: 9px 16px;
-  }
-  button:hover:not(:disabled) { border-color: var(--accent); }
-  button:disabled { opacity: 0.5; cursor: not-allowed; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
-  button.danger { background: transparent; border-color: var(--danger); color: var(--danger); }
-  button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
-  button.warn { border-color: var(--warning); color: var(--warning); }
+/* Main + topbar */
+.main { flex: 1; margin-inline-start: var(--sidebar-w); min-width: 0; display: flex; flex-direction: column; }
+.topbar {
+  position: sticky; top: 0; z-index: 30;
+  min-height: var(--topbar-h);
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 20px;
+  padding-top: max(8px, env(safe-area-inset-top, 0px));
+  background: rgba(6, 10, 17, 0.92);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar h1 { font-size: 17px; font-weight: 700; }
+.topbar .crumb { color: var(--muted); font-size: 13px; }
+.hamburger { display: none; }
+.topbar-spacer { flex: 1; min-width: 0; }
+.token-field {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 4px 4px 4px 10px;
+}
+.token-field label { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.token-field input {
+  width: 150px; background: transparent; border: none; outline: none;
+  font-size: 13px; padding: 6px 4px; min-height: 28px;
+}
+.content { padding: 24px 20px 64px; max-width: 1240px; width: 100%; margin: 0 auto; }
+.view { display: none; }
+.view.active { display: block; animation: fadein 0.15s ease; }
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .view.active { animation: none; } .sidebar { transition: none; } }
 
-  /* Output */
-  pre {
-    background: #0d1117;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 12px;
-    margin-top: 14px;
-    font-size: 13px;
-    line-height: 1.5;
-    white-space: pre-wrap;
-    word-break: break-word;
-    max-height: 420px;
-    overflow: auto;
-  }
-  pre:empty { display: none; }
-  .summary {
-    margin-top: 14px;
-    padding: 10px 12px;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    font-size: 14px;
-  }
-  .summary:empty { display: none; }
-  .summary b { color: var(--accent); }
-  .note { color: var(--muted); font-size: 13px; margin-top: 12px; }
-  .result-id { color: var(--success); font-weight: 600; margin-top: 10px; }
+/* ============ Status indicator ============ */
+.status-indicator { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
+.status-dot.ok { background: var(--emerald); box-shadow: 0 0 0 3px var(--emerald-dim); }
+.status-dot.warn { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-dim); }
+.status-dot.bad { background: var(--red); box-shadow: 0 0 0 3px var(--red-dim); }
+.status-dot.idle { background: var(--faint); }
 
-  /* Lists */
-  ul.list { list-style: none; margin-top: 12px; }
-  ul.list li {
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    margin-bottom: 8px;
-    background: var(--surface-2);
-    font-size: 14px;
-  }
-  ul.list li .meta { color: var(--muted); font-size: 13px; margin-top: 2px; }
-  .status-pill {
-    display: inline-block;
-    padding: 1px 8px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    color: var(--muted);
-  }
-  .empty { color: var(--muted); font-size: 14px; margin-top: 12px; }
+/* ============ Badges / pills ============ */
+.badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+  white-space: nowrap;
+}
+.badge.cyan { color: var(--cyan); border-color: rgba(34, 211, 238, 0.35); background: var(--cyan-dim); }
+.badge.green { color: var(--emerald); border-color: rgba(52, 211, 153, 0.35); background: var(--emerald-dim); }
+.badge.amber { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); background: var(--amber-dim); }
+.badge.red { color: var(--red); border-color: rgba(248, 113, 113, 0.35); background: var(--red-dim); }
+.badge.grey { color: var(--muted); }
+.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid var(--border); background: var(--surface); color: var(--muted); white-space: nowrap; }
+.pill.green { color: var(--emerald); border-color: rgba(52, 211, 153, 0.4); }
+.pill.amber { color: var(--amber); border-color: rgba(251, 191, 36, 0.4); }
+.pill.red { color: var(--red); border-color: rgba(248, 113, 113, 0.4); }
+.pill.cyan { color: var(--cyan); border-color: rgba(34, 211, 238, 0.4); }
 
-  footer {
-    color: var(--muted);
-    font-size: 13px;
-    text-align: center;
-    margin-top: 28px;
-    padding-top: 16px;
-    border-top: 1px solid var(--border);
+/* ============ Buttons / forms ============ */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: var(--target); padding: 8px 16px;
+  border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
+  background: var(--surface-2); color: var(--text); font-weight: 600; font-size: 14px;
+  text-decoration: none;
+}
+.btn:hover:not(:disabled) { border-color: var(--cyan); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn.primary { background: var(--cyan); border-color: var(--cyan); color: #04222b; }
+.btn.primary:hover:not(:disabled) { background: #67e8f9; border-color: #67e8f9; }
+.btn.danger { border-color: var(--red); color: var(--red); background: transparent; }
+.btn.danger:hover:not(:disabled) { background: var(--red-dim); border-color: var(--red); }
+.btn.warn { border-color: var(--amber); color: var(--amber); background: transparent; }
+.btn.warn:hover:not(:disabled) { background: var(--amber-dim); }
+.btn.ghost { background: transparent; }
+.btn.sm { min-height: 34px; padding: 5px 12px; font-size: 13px; }
+.btn.icon { min-width: var(--target); padding-inline: 10px; }
+label.fld { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 14px 0 5px; }
+label.fld:first-child { margin-top: 0; }
+input[type="text"], input[type="email"], input[type="password"], textarea, select {
+  width: 100%; background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); color: var(--text); padding: 10px 12px; outline: none;
+  min-height: var(--target);
+}
+input:focus, textarea:focus, select:focus { border-color: var(--cyan); }
+textarea { min-height: 120px; resize: vertical; }
+select { appearance: auto; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+.row .grow { flex: 1; min-width: 160px; }
+.hint { color: var(--muted); font-size: 13px; margin-top: 10px; }
+
+/* ============ Cards / sections ============ */
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 20px; margin-bottom: 20px;
+  container-type: inline-size;
+}
+.card > h2 { font-size: 17px; margin-bottom: 2px; }
+.card > .desc { color: var(--muted); font-size: 13.5px; margin-bottom: 16px; }
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+.card-head h2 { font-size: 17px; }
+.card-head .desc { color: var(--muted); font-size: 13.5px; margin-top: 2px; }
+.section-title { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+.section-sub { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+
+/* ============ Metric cards ============ */
+.metrics {
+  display: grid; gap: 14px; margin-bottom: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  container-type: inline-size;
+}
+.metric {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 16px 18px;
+}
+.metric .m-label { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.metric .m-value { font-size: 30px; font-weight: 800; line-height: 1.2; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.metric .m-sub { font-size: 12.5px; color: var(--faint); margin-top: 2px; }
+.metric .m-value.cyan { color: var(--cyan); }
+.metric .m-value.green { color: var(--emerald); }
+.metric .m-value.amber { color: var(--amber); }
+.metric .m-value.red { color: var(--red); }
+
+/* ============ Grid helpers ============ */
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+.grid-2 > * { min-width: 0; }
+
+/* ============ Workflow stepper ============ */
+.pipeline { list-style: none; }
+.pipeline li {
+  position: relative; padding: 0 0 18px 40px; min-height: 40px;
+}
+.pipeline li::before {
+  content: ""; position: absolute; left: 13px; top: 30px; bottom: 0;
+  width: 2px; background: var(--border-strong);
+}
+.pipeline li:last-child::before { display: none; }
+.pipeline li:last-child { padding-bottom: 0; }
+.stage-dot {
+  position: absolute; left: 0; top: 2px; width: 28px; height: 28px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 12px; font-weight: 800;
+  background: var(--surface-3); border: 2px solid var(--border-strong); color: var(--muted);
+}
+.pipeline li.done .stage-dot { background: var(--emerald-dim); border-color: var(--emerald); color: var(--emerald); }
+.pipeline li.current .stage-dot { background: var(--cyan-dim); border-color: var(--cyan); color: var(--cyan); }
+.pipeline li.blocked .stage-dot { background: var(--red-dim); border-color: var(--red); color: var(--red); }
+.pipeline li.attention .stage-dot { background: var(--amber-dim); border-color: var(--amber); color: var(--amber); }
+.pipeline li.skipped .stage-dot { background: var(--surface-2); border-color: var(--border); color: var(--faint); }
+.stage-name { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; }
+.stage-state { font-size: 12px; font-weight: 700; margin-inline-start: 8px; }
+.stage-state.done { color: var(--emerald); }
+.stage-state.current { color: var(--cyan); }
+.stage-state.blocked { color: var(--red); }
+.stage-state.attention { color: var(--amber); }
+.stage-state.pending, .stage-state.skipped { color: var(--faint); }
+.stage-detail { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.stage-detail code { color: var(--text); }
+
+/* ============ Timeline ============ */
+.timeline { list-style: none; }
+.timeline li {
+  position: relative; padding: 0 0 16px 28px; font-size: 14px;
+}
+.timeline li::before {
+  content: ""; position: absolute; left: 6px; top: 20px; bottom: 0; width: 2px; background: var(--border);
+}
+.timeline li:last-child::before { display: none; }
+.timeline li:last-child { padding-bottom: 0; }
+.timeline .t-dot {
+  position: absolute; left: 0; top: 5px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--surface-3); border: 2px solid var(--border-strong);
+}
+.timeline li.hot .t-dot { border-color: var(--red); background: var(--red-dim); }
+.timeline li.good .t-dot { border-color: var(--emerald); background: var(--emerald-dim); }
+.timeline li.warn .t-dot { border-color: var(--amber); background: var(--amber-dim); }
+.timeline .t-action { font-weight: 700; }
+.timeline .t-meta { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+.timeline .t-detail { color: var(--muted); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
+
+/* ============ Tables (responsive-table guide) ============ */
+.table-wrap {
+  overflow: auto; max-inline-size: 100%; max-block-size: min(560px, 80vh);
+  container-type: inline-size; border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.table-wrap:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 14px; }
+caption { text-align: start; font-size: 13px; color: var(--muted); padding: 10px 12px; caption-side: top; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+thead th {
+  position: sticky; inset-block-start: 0; z-index: 1;
+  background: var(--surface-2); color: var(--muted);
+  text-align: start; font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase;
+  padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+tbody td, tbody th { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tbody tr:last-child td, tbody tr:last-child th { border-bottom: none; }
+tbody tr:hover { background: var(--surface-2); }
+tbody tr.clickable { cursor: pointer; }
+tbody th { text-align: start; font-weight: 600; }
+td.num, th.num { text-align: end; font-variant-numeric: tabular-nums; }
+.cell-main { font-weight: 600; }
+.cell-sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; }
+@container (width < 640px) {
+  .table-wrap { border: none; max-block-size: none; overflow: visible; }
+  .table-wrap table, .table-wrap thead, .table-wrap tbody, .table-wrap tr, .table-wrap th, .table-wrap td { display: block; }
+  .table-wrap thead { display: none; }
+  .table-wrap caption { display: block; width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+  .table-wrap tbody tr {
+    margin-block-end: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--surface-2); overflow: hidden;
   }
+  .table-wrap tbody tr:hover { background: var(--surface-2); }
+  .table-wrap tbody th {
+    position: sticky; inset-block-start: 0; z-index: 2;
+    background: var(--surface-3); padding: 10px 12px;
+  }
+  .table-wrap tbody td { border-bottom: 1px solid var(--border); padding: 8px 12px; }
+  .table-wrap tbody td:last-child { border-bottom: none; }
+  .table-wrap tbody td::before { content: attr(data-label) ": "; font-weight: 700; color: var(--muted); font-size: 12px; }
+  .table-wrap tbody td.num { text-align: start; }
+}
+
+/* ============ Lists ============ */
+ul.clean { list-style: none; }
+ul.clean > li {
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  margin-bottom: 8px; background: var(--surface-2); font-size: 14px;
+}
+ul.clean > li .meta { color: var(--muted); font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; }
+
+/* ============ Trace ============ */
+.trace { list-style: none; }
+.trace li {
+  display: flex; gap: 12px; align-items: flex-start;
+  padding: 12px 0; border-bottom: 1px solid var(--border); font-size: 14px;
+}
+.trace li:last-child { border-bottom: none; }
+.trace .step-no {
+  flex: none; width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 12px; font-weight: 800;
+  background: var(--surface-3); border: 1px solid var(--border-strong); color: var(--muted);
+}
+.trace li.ok .step-no { border-color: var(--emerald); color: var(--emerald); }
+.trace li.err .step-no { border-color: var(--red); color: var(--red); }
+.trace li.skip .step-no { border-color: var(--amber); color: var(--amber); }
+.trace .trace-body { min-width: 0; flex: 1; }
+.trace .trace-tool { font-weight: 700; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
+.trace .trace-meta { color: var(--muted); font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; }
+
+/* ============ Chart ============ */
+.chart { width: 100%; height: auto; display: block; }
+.chart .bar-label { fill: var(--muted); font-size: 12px; }
+.chart .bar-value { fill: var(--text); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chart .bar-track { fill: var(--surface-3); }
+.chart .bar-fill-cyan { fill: var(--cyan); }
+.chart .bar-fill-green { fill: var(--emerald); }
+.chart .bar-fill-amber { fill: var(--amber); }
+.chart .bar-fill-red { fill: var(--red); }
+.chart .bar-fill-grey { fill: var(--faint); }
+
+/* ============ States ============ */
+.state-block { padding: 28px 16px; text-align: center; color: var(--muted); }
+.state-block .state-ico { font-size: 26px; margin-bottom: 8px; }
+.state-block h3 { font-size: 15px; color: var(--text); margin-bottom: 4px; }
+.state-block p { font-size: 13.5px; max-width: 420px; margin: 0 auto 14px; }
+.skeleton {
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite linear; color: transparent !important;
+}
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+pre.out {
+  background: #080d14; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 12px; margin-top: 14px; font-size: 12.5px; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+pre.out:empty { display: none; }
+.callout {
+  border: 1px solid var(--border); border-inline-start-width: 3px;
+  border-radius: var(--radius-sm); padding: 12px 14px; font-size: 13.5px; margin-bottom: 14px;
+  background: var(--surface-2);
+}
+.callout.amber { border-inline-start-color: var(--amber); }
+.callout.red { border-inline-start-color: var(--red); }
+.callout.green { border-inline-start-color: var(--emerald); }
+.callout.cyan { border-inline-start-color: var(--cyan); }
+.callout b { color: var(--text); }
+
+/* ============ Kill switch panel ============ */
+.ks-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.ks-scope {
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 16px; background: var(--surface-2);
+}
+.ks-scope h3 { font-size: 15px; margin-bottom: 4px; }
+.ks-scope p { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+.ks-scope.on { border-color: rgba(248, 113, 113, 0.5); background: var(--red-dim); }
+
+/* ============ Dialog (native <dialog>) ============ */
+dialog {
+  border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--surface); color: var(--text);
+  padding: 0; max-width: min(560px, calc(100vw - 32px)); width: 100%;
+  max-height: min(88dvh, 760px);
+}
+dialog::backdrop { background: rgba(2, 6, 12, 0.72); overflow: hidden; overscroll-behavior: contain; }
+dialog:modal { overscroll-behavior: contain; }
+dialog .dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
+dialog .dlg-head h2 { font-size: 17px; }
+dialog .dlg-body { padding: 12px 20px 20px; font-size: 14px; color: var(--muted); }
+dialog .dlg-body b { color: var(--text); }
+dialog .dlg-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 0 20px 20px; flex-wrap: wrap; }
+dialog .dlg-close { background: none; border: none; color: var(--muted); font-size: 20px; min-width: var(--target); min-height: var(--target); }
+dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
+
+/* ============ Footer ============ */
+.app-foot { color: var(--faint); font-size: 12.5px; text-align: center; padding: 8px 20px 28px; }
+
+/* ============ Responsive: tablet & mobile ============ */
+@media (max-width: 1023px) {
+  .grid-2 { grid-template-columns: 1fr; }
+  .ks-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) {
+  .sidebar {
+    transform: translateX(-100%);
+    width: min(300px, 84vw);
+    box-shadow: 0 0 48px rgba(0, 0, 0, 0.6);
+  }
+  body.nav-open .sidebar { transform: translateX(0); }
+  body.nav-open .nav-scrim {
+    display: block; position: fixed; inset: 0; z-index: 35;
+    background: rgba(2, 6, 12, 0.6); border: none; padding: 0; cursor: pointer;
+  }
+  body.sb-collapsed .sidebar { width: min(300px, 84vw); }
+  body.sb-collapsed .brand-name, body.sb-collapsed .brand-sub,
+  body.sb-collapsed .nav-item span.lbl, body.sb-collapsed .nav-label,
+  body.sb-collapsed .sidebar-foot, body.sb-collapsed .nav-item .badge-count { display: revert; }
+  body.sb-collapsed .nav-item { justify-content: flex-start; padding-inline: 10px; }
+  .sidebar-toggle { display: none; }
+  .main, body.sb-collapsed .main { margin-inline-start: 0; }
+  .hamburger { display: inline-flex; }
+  .content { padding: 18px 14px 56px; }
+  .topbar { padding-inline: 12px; gap: 8px; }
+  .topbar .crumb { display: none; }
+  .token-field input { width: 110px; }
+  .token-field label { display: none; }
+  .metrics { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+}
+@media (max-width: 420px) {
+  .metrics { gap: 8px; }
+  .metric { padding: 12px 14px; }
+  .metric .m-value { font-size: 24px; }
+  .topbar { flex-wrap: wrap; }
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-
-  <header>
-    <div>
-      <h1>InboxPilot</h1>
-      <p>Agen email otonom &mdash; Cloudflare Workers + D1 + Gemini</p>
-    </div>
-    <div class="header-actions">
-      <span id="healthBadge" class="badge">Memeriksa kesehatan&hellip;</span>
-      <span id="killBadge" class="badge kill-off">Kill switch: MATI</span>
-      <input type="password" id="adminToken" placeholder="Token admin (bila disetel)" autocomplete="off" title="Disimpan di memori browser saja, tidak pernah disimpan.">
-      <button id="killToggleBtn" type="button" class="warn">Aktifkan Kill Switch</button>
-    </div>
-  </header>
-
-  <!-- 2. Ingest Email -->
-  <section class="card">
-    <h2>Ingest Email</h2>
-    <p class="desc">Buat task baru dari sebuah email. Task yang sama (idempotency key sama) tidak dibuat dua kali.</p>
-    <form id="ingestForm">
-      <label for="ingestSubject">Subject</label>
-      <input type="text" id="ingestSubject" required placeholder="cth: Rapat besok jam 10">
-
-      <label for="ingestFrom">From</label>
-      <input type="email" id="ingestFrom" required placeholder="cth: rekan@kantor.com">
-
-      <label for="ingestBody">Body</label>
-      <textarea id="ingestBody" required placeholder="Isi email&hellip;"></textarea>
-
-      <label for="ingestKey">Idempotency key</label>
-      <input type="text" id="ingestKey" required>
-
-      <div class="row">
-        <button type="submit" id="ingestBtn" class="primary">Ingest</button>
-        <button type="button" id="regenKeyBtn">Buat Key Baru</button>
+<div class="app">
+  <button type="button" class="nav-scrim" id="navScrim" aria-label="Tutup navigasi" tabindex="-1"></button>
+  <aside class="sidebar" id="sidebar" aria-label="Navigasi utama">
+    <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Ciutkan sidebar" title="Ciutkan / lebarkan sidebar">‹</button>
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">IS</div>
+      <div>
+        <div class="brand-name">INBOX SENTINEL</div>
+        <div class="brand-sub">AI Operations Center</div>
       </div>
-    </form>
-    <div id="ingestResult" class="result-id"></div>
-    <pre id="ingestPre"></pre>
-  </section>
-
-  <!-- 3. Agent Core (Fase 2) -->
-  <section class="card">
-    <h2>Agent Core (Fase 2)</h2>
-    <p class="desc">Jalankan pipeline agen (klasifikasi, ekstraksi, perencanaan) dalam satu panggilan.</p>
-
-    <label for="agentTaskId">Task ID</label>
-    <input type="text" id="agentTaskId" placeholder="ID task dari hasil ingest">
-
-    <div class="row">
-      <button type="button" id="agentRunBtn" class="primary">Jalankan Agent</button>
-      <button type="button" id="agentForceBtn">Jalankan Ulang (force)</button>
-      <button type="button" id="transitionsBtn">Lihat Transisi State</button>
     </div>
-
-    <div id="agentSummary" class="summary"></div>
-    <pre id="agentPre"></pre>
-  </section>
-
-  <!-- 4. Alur Klasik (Fase 1) -->
-  <section class="card">
-    <h2>Alur Klasik (Fase 1)</h2>
-    <p class="desc">Langkah manual: Extract &rarr; Plan &rarr; Approve &rarr; Execute, memakai Task ID yang sama.</p>
-
-    <label for="classicTaskId">Task ID</label>
-    <input type="text" id="classicTaskId" placeholder="ID task dari hasil ingest">
-
-    <div class="row">
-      <button type="button" id="extractBtn">Extract</button>
-      <button type="button" id="planBtn">Plan</button>
-      <button type="button" id="approveBtn">Approve</button>
-      <button type="button" id="executeBtn" class="primary">Execute</button>
+    <nav class="nav" id="mainNav" aria-label="Menu utama">
+      <div class="nav-label">Operasi</div>
+      <button type="button" class="nav-item active" data-view="overview"><span class="ico" aria-hidden="true">▦</span><span class="lbl">Overview</span></button>
+      <button type="button" class="nav-item" data-view="tasks"><span class="ico" aria-hidden="true">✉</span><span class="lbl">Tasks</span><span class="badge-count" id="navTaskCount" hidden></span></button>
+      <button type="button" class="nav-item" data-view="security"><span class="ico" aria-hidden="true">⛨</span><span class="lbl">Keamanan</span><span class="badge-count" id="navSecCount" hidden></span></button>
+      <button type="button" class="nav-item" data-view="audit"><span class="ico" aria-hidden="true">≣</span><span class="lbl">Audit Log</span></button>
+      <div class="nav-label">Operator</div>
+      <button type="button" class="nav-item" data-view="operator"><span class="ico" aria-hidden="true">⚙</span><span class="lbl">Operator Console</span></button>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="sideMode">Mode: …</div>
+      <div id="sideVersion">InboxPilot · Cloudflare-only</div>
     </div>
+  </aside>
 
-    <pre id="classicPre"></pre>
-    <p class="note">Execute butuh approval dulu (403 bila belum approve). Tanpa token Google, Execute jalan dry-run dan tidak terverifikasi.</p>
-  </section>
+  <div class="main">
+    <header class="topbar">
+      <button type="button" class="btn ghost icon hamburger" id="hamburger" aria-label="Buka navigasi" aria-expanded="false">☰</button>
+      <div>
+        <h1 id="viewTitle">Overview</h1>
+        <div class="crumb" id="viewCrumb">Ringkasan operasi agen</div>
+      </div>
+      <div class="topbar-spacer"></div>
+      <span class="status-indicator" id="topStatus"><span class="status-dot idle" aria-hidden="true"></span><span id="topStatusText">Memeriksa…</span></span>
+      <span class="badge grey" id="topKillBadge">Kill switch: …</span>
+      <div class="token-field" id="tokenField">
+        <label for="adminToken">Token admin</label>
+        <input type="password" id="adminToken" placeholder="Bila disetel" autocomplete="off" title="Disimpan di memori browser saja, tidak pernah disimpan.">
+      </div>
+      <button type="button" class="btn ghost icon" id="refreshBtn" aria-label="Muat ulang data" title="Muat ulang data">↻</button>
+    </header>
 
-  <!-- 4b. Execution Engine (Fase 3) -->
-  <section class="card">
-    <h2>Execution Engine (Fase 3)</h2>
-    <p class="desc">Tool registry, mode eksekusi, dan jejak eksekusi per task. Mode sandbox = data terisolasi di D1, bukan akun Google asli.</p>
-    <p>Mode eksekusi: <span id="execModeBadge" class="badge">…</span></p>
-    <div class="row">
-      <button type="button" id="loadToolsBtn">Muat Tool Registry</button>
-    </div>
-    <ul id="toolList" class="list"></ul>
-    <label for="execTaskId">Task ID</label>
-    <input type="text" id="execTaskId" placeholder="ID task dari hasil ingest">
-    <div class="row">
-      <button type="button" id="loadExecutionsBtn">Lihat Eksekusi &amp; Verifikasi</button>
-    </div>
-    <pre id="execPre"></pre>
-    <p class="note">Hanya aksi VERIFIED yang dilaporkan selesai. Execute lewat manager: registry &rarr; validasi &rarr; idempotency &rarr; eksekusi &rarr; verifikasi read-back.</p>
-  </section>
+    <main class="content" id="content">
+      <!-- ============ VIEW: OVERVIEW ============ -->
+      <section class="view active" id="view-overview" aria-labelledby="viewTitle">
+        <h2 class="section-title">Overview</h2>
+        <p class="section-sub">Status operasi agen saat ini. Semua angka di bawah berasal dari API backend — tanpa angka buatan.</p>
 
-  <!-- 4b. Keamanan & Keandalan (Fase 4) -->
-  <section class="card">
-    <h2>Keamanan &amp; Keandalan (Fase 4)</h2>
-    <p class="desc">Metrik reliabilitas, rantai audit, security events, dan approval. Kill switch punya dua scope: execution (blokir efek samping) dan account (blokir eksekusi task baru).</p>
-    <div class="row">
-      <button type="button" id="loadMetricsBtn">Muat Metrik</button>
-      <button type="button" id="verifyAuditBtn">Verifikasi Rantai Audit</button>
-      <button type="button" id="loadSecEventsBtn">Lihat Security Events</button>
-    </div>
-    <pre id="secPre"></pre>
-    <label for="approvalTaskId">Task ID (approval / recovery)</label>
-    <input type="text" id="approvalTaskId" placeholder="ID task dari hasil ingest">
-    <div class="row">
-      <button type="button" id="loadApprovalBtn">Lihat Approval</button>
-      <button type="button" id="rejectApprovalBtn">Tolak Approval</button>
-      <button type="button" id="loadRecoveryBtn">Cek Recovery</button>
-    </div>
-    <pre id="approvalPre"></pre>
-    <p class="note">Approval terikat ke payload (hash), kedaluwarsa 24 jam, sekali pakai. Rantai audit memakai SHA-256 berurutan — verifikasi mendeteksi catatan yang diubah, hilang, atau tertukar. Rahasia (API key, token OAuth) tidak pernah ditulis ke log.</p>
-  </section>
+        <div class="metrics" id="metricGrid" aria-live="polite">
+          <div class="metric"><div class="m-label">Tasks diterima</div><div class="m-value skeleton">0</div><div class="m-sub">Total task di D1</div></div>
+          <div class="metric"><div class="m-label">Tasks selesai</div><div class="m-value skeleton">0</div><div class="m-sub">Status executed / verified</div></div>
+          <div class="metric"><div class="m-label">Aksi tak terverifikasi</div><div class="m-value skeleton">0</div><div class="m-sub">Butuh tindak lanjut</div></div>
+          <div class="metric"><div class="m-label">Penolakan keamanan</div><div class="m-value skeleton">0</div><div class="m-sub">Policy / injeksi ditolak</div></div>
+          <div class="metric"><div class="m-label">Approval menunggu</div><div class="m-value skeleton">0</div><div class="m-sub">Butuh keputusan manusia</div></div>
+          <div class="metric"><div class="m-label">Retry</div><div class="m-value skeleton">0</div><div class="m-sub">Percobaan ulang transient</div></div>
+        </div>
 
-  <!-- 5. Tasks -->
-  <section class="card">
-    <h2>Tasks</h2>
-    <p class="desc">Daftar task yang sudah di-ingest.</p>
-    <div class="row">
-      <button type="button" id="loadTasksBtn">Muat Tasks</button>
-    </div>
-    <ul id="taskList" class="list"></ul>
-    <p id="taskEmpty" class="empty">Belum ada task. Klik &ldquo;Muat Tasks&rdquo; untuk memuat.</p>
-  </section>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Alur Agen</h2>
+                <p class="desc">Tahapan nyata dari task yang dipilih — tidak ada animasi melewati tahap yang belum tercapai.</p>
+              </div>
+              <span class="badge cyan" id="pipelineTaskBadge">—</span>
+            </div>
+            <label class="fld" for="pipelineTaskSelect">Task</label>
+            <select id="pipelineTaskSelect" aria-label="Pilih task untuk melihat alurnya"></select>
+            <div id="pipelineWrap" style="margin-top:16px">
+              <div class="state-block"><div class="state-ico" aria-hidden="true">◌</div><h3>Memuat alur agen…</h3></div>
+            </div>
+          </div>
 
-  <!-- 6. Audit Log -->
-  <section class="card">
-    <h2>Audit Log</h2>
-    <p class="desc">Jejak aksi yang dicatat sistem untuk setiap task.</p>
-    <div class="row">
-      <button type="button" id="loadAuditBtn">Muat Audit</button>
-    </div>
-    <ul id="auditList" class="list"></ul>
-    <p id="auditEmpty" class="empty">Belum ada entri audit. Klik &ldquo;Muat Audit&rdquo; untuk memuat.</p>
-  </section>
+          <div>
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Keandalan</h2>
+                  <p class="desc">Distribusi status task dan hasil aksi — dihitung dari data backend.</p>
+                </div>
+              </div>
+              <div id="reliabilityChart"><div class="state-block"><div class="state-ico" aria-hidden="true">◌</div><h3>Memuat grafik…</h3></div></div>
+            </div>
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Ringkasan Keamanan</h2>
+                  <p class="desc">Kill switch, rantai audit, dan security events terbaru.</p>
+                </div>
+                <button type="button" class="btn sm ghost" id="gotoSecurityBtn">Buka Keamanan →</button>
+              </div>
+              <div id="securitySummary"><div class="state-block"><div class="state-ico" aria-hidden="true">◌</div><h3>Memuat ringkasan…</h3></div></div>
+            </div>
+          </div>
+        </div>
 
-  <footer>
-    Draft saja, tidak pernah mengirim email otomatis. Email adalah input tidak tepercaya.
-  </footer>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Aktivitas Terbaru</h2>
+              <p class="desc">Entri audit terakhir dari semua task.</p>
+            </div>
+            <button type="button" class="btn sm ghost" id="gotoAuditBtn">Lihat Audit Log →</button>
+          </div>
+          <ul class="timeline" id="activityTimeline"></ul>
+        </div>
+      </section>
 
+      <!-- ============ VIEW: TASKS ============ -->
+      <section class="view" id="view-tasks" aria-label="Tasks">
+        <h2 class="section-title">Tasks</h2>
+        <p class="section-sub">Semua email yang sudah di-ingest. Klik baris untuk melihat detail, alur agen, dan jejak eksekusi.</p>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Daftar Task</h2>
+              <p class="desc" id="taskCountLine">—</p>
+            </div>
+            <button type="button" class="btn sm" id="reloadTasksBtn">Muat Ulang</button>
+          </div>
+          <div class="table-wrap" id="taskTableWrap" tabindex="0" role="region" aria-labelledby="taskTableCaption">
+            <table id="taskTable">
+              <caption id="taskTableCaption">Daftar task — klik baris untuk detail</caption>
+              <thead><tr>
+                <th scope="col">Subject</th>
+                <th scope="col">Kategori</th>
+                <th scope="col">Status</th>
+                <th scope="col">Diperbarui</th>
+              </tr></thead>
+              <tbody id="taskTableBody"></tbody>
+            </table>
+          </div>
+          <div id="taskTableState"></div>
+        </div>
+      </section>
+
+      <!-- ============ VIEW: SECURITY ============ -->
+      <section class="view" id="view-security" aria-label="Keamanan">
+        <h2 class="section-title">Keamanan</h2>
+        <p class="section-sub">Kill switch, security events, dan integritas rantai audit.</p>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Kill Switch</h2>
+              <p class="desc">Dua scope independen, disimpan di D1 sehingga bertahan saat Worker restart. Efek samping yang sudah selesai tidak bisa dibatalkan.</p>
+            </div>
+            <span class="badge grey" id="ksAdminBadge">Admin: …</span>
+          </div>
+          <div id="killSwitchPanel"><div class="state-block"><div class="state-ico" aria-hidden="true">◌</div><h3>Memuat kill switch…</h3></div></div>
+          <p class="hint">Perubahan kill switch memakai Token admin di header (bila ADMIN_TOKEN disetel di Worker). Token hanya disimpan di memori browser.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Security Events</h2>
+              <p class="desc">Kejadian keamanan terbaru — injeksi, penolakan policy, dan admin tanpa token.</p>
+            </div>
+            <button type="button" class="btn sm" id="reloadSecBtn">Muat Ulang</button>
+          </div>
+          <div id="secEventList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Integritas Rantai Audit</h2>
+              <p class="desc">Verifikasi hash berurutan (SHA-256) atas seluruh audit log.</p>
+            </div>
+            <button type="button" class="btn sm" id="verifyAuditBtn2">Verifikasi Sekarang</button>
+          </div>
+          <div id="auditVerifyBox"></div>
+        </div>
+      </section>
+
+      <!-- ============ VIEW: AUDIT ============ -->
+      <section class="view" id="view-audit" aria-label="Audit Log">
+        <h2 class="section-title">Audit Log</h2>
+        <p class="section-sub">Jejak aksi yang dicatat sistem untuk setiap task. Rahasia tidak pernah ditulis ke log.</p>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Entri Audit</h2>
+              <p class="desc" id="auditCountLine">—</p>
+            </div>
+            <button type="button" class="btn sm" id="reloadAuditBtn">Muat Ulang</button>
+          </div>
+          <div class="table-wrap" tabindex="0" role="region" aria-labelledby="auditTableCaption">
+            <table id="auditTable">
+              <caption id="auditTableCaption">Entri audit terbaru</caption>
+              <thead><tr>
+                <th scope="col">Aksi</th>
+                <th scope="col">Task</th>
+                <th scope="col">Detail</th>
+                <th scope="col">Waktu</th>
+              </tr></thead>
+              <tbody id="auditTableBody"></tbody>
+            </table>
+          </div>
+          <div id="auditTableState"></div>
+        </div>
+      </section>
+
+      <!-- ============ VIEW: OPERATOR ============ -->
+      <section class="view" id="view-operator" aria-label="Operator Console">
+        <h2 class="section-title">Operator Console</h2>
+        <p class="section-sub">Jalankan alur agen secara manual: ingest, agent-run, alur klasik, dan eksekusi. Semua aksi memakai API yang sama dengan Overview.</p>
+
+        <div class="card">
+          <h2>Ingest Email</h2>
+          <p class="desc">Buat task baru dari sebuah email. Task yang sama (idempotency key sama) tidak dibuat dua kali.</p>
+          <form id="ingestForm">
+            <label class="fld" for="ingestSubject">Subject</label>
+            <input type="text" id="ingestSubject" required placeholder="cth: Rapat besok jam 10">
+            <label class="fld" for="ingestFrom">From</label>
+            <input type="email" id="ingestFrom" required placeholder="cth: rekan@kantor.com">
+            <label class="fld" for="ingestBody">Body</label>
+            <textarea id="ingestBody" required placeholder="Isi email…"></textarea>
+            <label class="fld" for="ingestKey">Idempotency key</label>
+            <input type="text" id="ingestKey" required>
+            <div class="row">
+              <button type="submit" id="ingestBtn" class="btn primary">Ingest</button>
+              <button type="button" class="btn" id="regenKeyBtn">Buat Key Baru</button>
+            </div>
+          </form>
+          <div id="ingestResult" style="margin-top:12px"></div>
+          <pre class="out" id="ingestPre"></pre>
+        </div>
+
+        <div class="card">
+          <h2>Agent Core</h2>
+          <p class="desc">Jalankan pipeline agen (klasifikasi, ekstraksi, perencanaan) dalam satu panggilan. Tanpa efek samping kalender/email.</p>
+          <label class="fld" for="agentTaskId">Task ID</label>
+          <input type="text" id="agentTaskId" placeholder="ID task dari hasil ingest">
+          <div class="row">
+            <button type="button" class="btn primary" id="agentRunBtn">Jalankan Agent</button>
+            <button type="button" class="btn" id="agentForceBtn">Jalankan Ulang (force)</button>
+            <button type="button" class="btn" id="transitionsBtn">Lihat Transisi State</button>
+          </div>
+          <div id="agentSummary" style="margin-top:14px"></div>
+          <pre class="out" id="agentPre"></pre>
+        </div>
+
+        <div class="card">
+          <h2>Alur Klasik</h2>
+          <p class="desc">Langkah manual: Extract → Plan → Approve → Execute, memakai Task ID yang sama.</p>
+          <label class="fld" for="classicTaskId">Task ID</label>
+          <input type="text" id="classicTaskId" placeholder="ID task dari hasil ingest">
+          <div class="row">
+            <button type="button" class="btn" id="extractBtn">Extract</button>
+            <button type="button" class="btn" id="planBtn">Plan</button>
+            <button type="button" class="btn" id="approveBtn">Approve</button>
+            <button type="button" class="btn primary" id="executeBtn">Execute</button>
+          </div>
+          <pre class="out" id="classicPre"></pre>
+          <p class="hint">Execute butuh approval dulu (403 bila belum approve). Tanpa token Google, Execute jalan dry-run dan tidak terverifikasi.</p>
+        </div>
+
+        <div class="card">
+          <h2>Execution Engine</h2>
+          <p class="desc">Tool registry, mode eksekusi, dan jejak eksekusi per task. Mode sandbox = data terisolasi di D1, bukan akun Google asli.</p>
+          <p>Mode eksekusi: <span class="badge" id="execModeBadge">…</span></p>
+          <div class="row">
+            <button type="button" class="btn" id="loadToolsBtn">Muat Tool Registry</button>
+          </div>
+          <ul class="clean" id="toolList" style="margin-top:12px"></ul>
+          <label class="fld" for="execTaskId">Task ID</label>
+          <input type="text" id="execTaskId" placeholder="ID task dari hasil ingest">
+          <div class="row">
+            <button type="button" class="btn" id="loadExecutionsBtn">Lihat Eksekusi &amp; Verifikasi</button>
+          </div>
+          <pre class="out" id="execPre"></pre>
+          <p class="hint">Hanya aksi VERIFIED yang dilaporkan selesai. Execute lewat manager: registry → validasi → idempotency → eksekusi → verifikasi read-back.</p>
+        </div>
+
+        <div class="card">
+          <h2>Keamanan &amp; Keandalan</h2>
+          <p class="desc">Metrik reliabilitas, rantai audit, security events, dan approval. Approval terikat ke payload (hash), kedaluwarsa 24 jam, sekali pakai.</p>
+          <div class="row">
+            <button type="button" class="btn" id="loadMetricsBtn">Muat Metrik</button>
+            <button type="button" class="btn" id="verifyAuditBtn">Verifikasi Rantai Audit</button>
+            <button type="button" class="btn" id="loadSecEventsBtn">Lihat Security Events</button>
+          </div>
+          <pre class="out" id="secPre"></pre>
+          <label class="fld" for="approvalTaskId">Task ID (approval / recovery)</label>
+          <input type="text" id="approvalTaskId" placeholder="ID task dari hasil ingest">
+          <div class="row">
+            <button type="button" class="btn" id="loadApprovalBtn">Lihat Approval</button>
+            <button type="button" class="btn" id="rejectApprovalBtn">Tolak Approval</button>
+            <button type="button" class="btn" id="loadRecoveryBtn">Cek Recovery</button>
+          </div>
+          <pre class="out" id="approvalPre"></pre>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-foot">
+      Draft saja, tidak pernah mengirim email otomatis. Email adalah input tidak tepercaya.
+    </footer>
+  </div>
 </div>
+
+<!-- ============ Confirmation dialog (native <dialog>) ============ -->
+<dialog id="confirmDialog" aria-labelledby="confirmTitle" closedby="any">
+  <div class="dlg-head">
+    <h2 id="confirmTitle">Konfirmasi</h2>
+    <button type="button" class="dlg-close" id="confirmCloseBtn" aria-label="Tutup dialog">✕</button>
+  </div>
+  <div class="dlg-body" id="confirmBody"></div>
+  <div class="dlg-actions">
+    <button type="button" class="btn ghost" id="confirmCancelBtn" autofocus>Batal</button>
+    <button type="button" class="btn danger" id="confirmOkBtn">Ya, lanjutkan</button>
+  </div>
+</dialog>
+
+<!-- ============ Task detail dialog ============ -->
+<dialog id="taskDialog" class="wide" aria-labelledby="taskDialogTitle" closedby="any">
+  <div class="dlg-head">
+    <h2 id="taskDialogTitle">Detail Task</h2>
+    <button type="button" class="dlg-close" id="taskDialogCloseBtn" aria-label="Tutup detail task">✕</button>
+  </div>
+  <div class="dlg-body" id="taskDialogBody" style="color:var(--text)"></div>
+</dialog>
 
 <script>
 "use strict";
-
-/* ---------- Helper ---------- */
-async function call(method, path, body) {
-  const opts = { method, headers: { "Content-Type": "application/json" } };
-  // Admin token (Fase 4): memory only, sent as a Bearer header when filled.
-  const token = (document.getElementById("adminToken") || {}).value;
-  if (token) opts.headers["Authorization"] = "Bearer " + token;
-  if (body !== undefined) opts.body = JSON.stringify(body);
-  const res = await fetch(path, opts);
-  let data;
-  try { data = await res.json(); }
-  catch (e) { data = { error: "Respons bukan JSON (HTTP " + res.status + ")" }; }
-  if (!res.ok && data && typeof data === "object" && !data.error) {
-    data = { error: data.message || ("HTTP " + res.status), status: res.status, data: data };
-  }
-  return data;
-}
-
-function showJson(preEl, data) {
-  preEl.textContent = JSON.stringify(data, null, 2);
-}
-
-function showError(preEl, err) {
-  const msg = err && err.message ? err.message : String(err);
-  showJson(preEl, { error: msg });
-}
-
-function setBusy(btns, busy) {
-  btns.forEach(function (b) { if (b) b.disabled = busy; });
-}
+/* ================= Helpers ================= */
+const $ = (id) => document.getElementById(id);
+const state = {
+  health: null, mode: null, killSwitch: null, metrics: null,
+  tasks: [], audit: [], secEvents: [], auditVerify: null, tools: null,
+  pipelineTaskId: null, loaded: false, loadError: null,
+};
 
 function escapeHtml(s) {
   return String(s == null ? "" : s)
@@ -353,156 +826,660 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
+async function call(method, path, body) {
+  const opts = { method, headers: { "Content-Type": "application/json" } };
+  const token = ($("adminToken") || {}).value;
+  if (token) opts.headers["Authorization"] = "Bearer " + token;
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const res = await fetch(path, opts);
+  let data;
+  try { data = await res.json(); }
+  catch (e) { data = { error: "Respons bukan JSON (HTTP " + res.status + ")" }; }
+  if (!res.ok && data && typeof data === "object" && !data.error) {
+    data = { error: data.message || ("HTTP " + res.status), status: res.status, data };
+  }
+  return data;
+}
+
+function setBusy(btns, busy) { btns.forEach((b) => { if (b) b.disabled = busy; }); }
+function showJson(preEl, data) { if (preEl) preEl.textContent = JSON.stringify(data, null, 2); }
+function showError(preEl, err) { if (preEl) showJson(preEl, { error: err && err.message ? err.message : String(err) }); }
+
 function newIdempotencyKey() {
   if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
   return "ingest-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
 }
 
-/* ---------- Elemen ---------- */
-const $ = function (id) { return document.getElementById(id); };
-const healthBadge = $("healthBadge");
-const killBadge = $("killBadge");
-const killToggleBtn = $("killToggleBtn");
-const ingestForm = $("ingestForm");
-const ingestBtn = $("ingestBtn");
-const ingestKeyInput = $("ingestKey");
-const ingestPre = $("ingestPre");
-const ingestResult = $("ingestResult");
-const agentTaskId = $("agentTaskId");
-const classicTaskId = $("classicTaskId");
-const agentRunBtn = $("agentRunBtn");
-const agentForceBtn = $("agentForceBtn");
-const transitionsBtn = $("transitionsBtn");
-const agentSummary = $("agentSummary");
-const agentPre = $("agentPre");
-const extractBtn = $("extractBtn");
-const planBtn = $("planBtn");
-const approveBtn = $("approveBtn");
-const executeBtn = $("executeBtn");
-const classicPre = $("classicPre");
-
-let killSwitchOn = false;
-
-/* ---------- Health & Kill Switch ---------- */
-async function loadHealth() {
+function fmtTime(iso) {
+  if (!iso) return "—";
   try {
-    const data = await call("GET", "/api/health");
-    if (data && data.ok) {
-      healthBadge.textContent = "Sehat — " + (data.service || "inbox-sentinel");
-      healthBadge.classList.add("ok");
-      healthBadge.classList.remove("down");
-    } else {
-      healthBadge.textContent = "Tidak sehat";
-      healthBadge.classList.add("down");
-      healthBadge.classList.remove("ok");
-    }
-  } catch (err) {
-    healthBadge.textContent = "Tidak terjangkau";
-    healthBadge.classList.add("down");
-    healthBadge.classList.remove("ok");
-  }
+    return new Date(iso).toLocaleString("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Makassar" });
+  } catch (e) { return String(iso); }
+}
+function relTime(iso) {
+  if (!iso) return "";
+  const d = Date.now() - new Date(iso).getTime();
+  if (d < 0) return "baru saja";
+  const m = Math.floor(d / 60000);
+  if (m < 1) return "baru saja";
+  if (m < 60) return m + " mnt lalu";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + " jam lalu";
+  return Math.floor(h / 24) + " hari lalu";
 }
 
-function renderKillSwitch() {
-  if (killSwitchOn) {
-    killBadge.textContent = "Kill switch: AKTIF";
-    killBadge.classList.add("kill-on");
-    killBadge.classList.remove("kill-off");
-    killToggleBtn.textContent = "Matikan Kill Switch";
-    killToggleBtn.classList.add("danger");
-    killToggleBtn.classList.remove("warn");
+function statusPill(status) {
+  const s = String(status || "");
+  const map = {
+    verified: "green", executed: "green", READY: "green", approved: "green",
+    awaiting_approval: "amber", NEEDS_CLARIFICATION: "amber", pending: "amber",
+    blocked: "red", failed: "red", FAILED: "red", rejected: "red", expired: "red",
+    received: "cyan", planned: "cyan", extracted: "cyan", READY: "green",
+    CLASSIFYING: "cyan", EXTRACTING: "cyan", PLANNING: "cyan",
+  };
+  return '<span class="pill ' + (map[s] || "") + '">' + escapeHtml(s) + "</span>";
+}
+
+/* ================= State blocks (Loading / Empty / Error) ================= */
+function loadingBlock(title) {
+  return '<div class="state-block"><div class="state-ico" aria-hidden="true">◌</div><h3>' + escapeHtml(title) + "</h3></div>";
+}
+function emptyBlock(icon, title, text, actionHtml) {
+  return '<div class="state-block"><div class="state-ico" aria-hidden="true">' + icon + "</div><h3>" + escapeHtml(title) + "</h3><p>" + escapeHtml(text) + "</p>" + (actionHtml || "") + "</div>";
+}
+function errorBlock(title, text, retryId) {
+  return '<div class="state-block"><div class="state-ico" aria-hidden="true">⚠</div><h3>' + escapeHtml(title) + "</h3><p>" + escapeHtml(text) + "</p>" + (retryId ? '<button type="button" class="btn sm" data-retry="' + retryId + '">Coba lagi</button>' : "") + "</div>";
+}
+
+/* ================= ConfirmationDialog (native <dialog>) ================= */
+const confirmDlg = $("confirmDialog");
+let confirmResolver = null;
+function confirmDialog(opts) {
+  return new Promise((resolve) => {
+    confirmResolver = resolve;
+    $("confirmTitle").textContent = opts.title || "Konfirmasi";
+    $("confirmBody").innerHTML = opts.body || "";
+    const okBtn = $("confirmOkBtn");
+    okBtn.textContent = opts.okLabel || "Ya, lanjutkan";
+    okBtn.className = "btn " + (opts.danger === false ? "primary" : "danger");
+    if (!confirmDlg.open) confirmDlg.showModal();
+    $("confirmCancelBtn").focus();
+  });
+}
+function closeConfirm(value) {
+  if (confirmDlg.open) confirmDlg.close();
+  if (confirmResolver) { const r = confirmResolver; confirmResolver = null; r(value); }
+}
+$("confirmOkBtn").addEventListener("click", () => closeConfirm(true));
+$("confirmCancelBtn").addEventListener("click", () => closeConfirm(false));
+$("confirmCloseBtn").addEventListener("click", () => closeConfirm(false));
+confirmDlg.addEventListener("close", () => { if (confirmResolver) { const r = confirmResolver; confirmResolver = null; r(confirmDlg.returnValue === "ok"); } confirmDlg.returnValue = ""; });
+/* Fallback light-dismiss untuk browser tanpa dukungan closedby. */
+if (!("closedBy" in HTMLDialogElement.prototype)) {
+  confirmDlg.addEventListener("pointerdown", (e) => {
+    const r = confirmDlg.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) confirmDlg.dataset.outside = "1";
+  });
+  confirmDlg.addEventListener("pointerup", (e) => {
+    const r = confirmDlg.getBoundingClientRect();
+    if (confirmDlg.dataset.outside === "1" && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) closeConfirm(false);
+    delete confirmDlg.dataset.outside;
+  });
+}
+
+/* ================= Component 1: SystemStatusIndicator ================= */
+function renderSystemStatus() {
+  const dot = $("topStatus").querySelector(".status-dot");
+  const txt = $("topStatusText");
+  const ks = state.killSwitch;
+  if (ks && (ks.account || ks.execution)) {
+    dot.className = "status-dot bad";
+    txt.textContent = "Kill switch AKTIF";
+  } else if (state.health && state.health.ok) {
+    dot.className = "status-dot ok";
+    txt.textContent = "Sistem sehat";
+  } else if (state.loadError) {
+    dot.className = "status-dot bad";
+    txt.textContent = "Tidak terjangkau";
   } else {
-    killBadge.textContent = "Kill switch: MATI";
-    killBadge.classList.add("kill-off");
-    killBadge.classList.remove("kill-on");
-    killToggleBtn.textContent = "Aktifkan Kill Switch";
-    killToggleBtn.classList.add("warn");
-    killToggleBtn.classList.remove("danger");
+    dot.className = "status-dot idle";
+    txt.textContent = "Memeriksa…";
+  }
+  const kb = $("topKillBadge");
+  if (ks) {
+    const on = ks.account || ks.execution;
+    kb.textContent = "Kill switch: " + (on ? (ks.account ? "AKTIF (account)" : "AKTIF") : "MATI");
+    kb.className = "badge " + (on ? "red" : "green");
+  }
+  $("sideMode").textContent = "Mode: " + (state.mode || "…") + (state.killSwitch && state.killSwitch.admin_protected === false ? " · admin tanpa token" : "");
+}
+
+/* ================= Component 2: MetricCard ================= */
+function renderMetrics() {
+  const grid = $("metricGrid");
+  const m = state.metrics;
+  if (!m) {
+    grid.innerHTML = '<div class="metric"><div class="m-label">Tasks diterima</div><div class="m-value skeleton">0</div><div class="m-sub">Memuat…</div></div>'.repeat(6);
+    return;
+  }
+  const cards = [
+    { label: "Tasks diterima", value: m.tasks.received, sub: "Total task di D1", tone: "" },
+    { label: "Tasks selesai", value: m.tasks.completed, sub: "Status executed / verified", tone: "green" },
+    { label: "Aksi tak terverifikasi", value: m.unverified_actions, sub: "Butuh tindak lanjut", tone: m.unverified_actions > 0 ? "amber" : "" },
+    { label: "Penolakan keamanan", value: m.security_rejections, sub: "Policy / injeksi ditolak", tone: m.security_rejections > 0 ? "red" : "" },
+    { label: "Approval menunggu", value: m.pending_approvals, sub: "Butuh keputusan manusia", tone: m.pending_approvals > 0 ? "amber" : "" },
+    { label: "Retry", value: m.retries, sub: "Percobaan ulang transient", tone: "" },
+  ];
+  grid.innerHTML = cards.map((c) =>
+    '<div class="metric"><div class="m-label">' + escapeHtml(c.label) + '</div><div class="m-value ' + c.tone + '">' + Number(c.value || 0) + '</div><div class="m-sub">' + escapeHtml(c.sub) + "</div></div>"
+  ).join("");
+  const awaiting = state.tasks.filter((t) => t.status === "awaiting_approval").length;
+  const navT = $("navTaskCount");
+  navT.hidden = awaiting === 0; navT.textContent = String(awaiting);
+  const navS = $("navSecCount");
+  navS.hidden = m.pending_approvals === 0; navS.textContent = String(m.pending_approvals);
+}
+
+/* ================= Component 3: AgentWorkflow =================
+ * Pipeline stage -> backend state mapping (sumber kebenaran: API, bukan animasi):
+ *  1 EMAIL INGESTION      -> task row ada (created_at + idempotency_key)
+ *  2 CLASSIFICATION       -> transitions berisi CLASSIFYING, atau classification_json ada
+ *  3 TASK EXTRACTION      -> transitions berisi EXTRACTING, atau extraction_json ada
+ *  4 CONTEXT RETRIEVAL    -> context_json ada (dibangun saat agent-run)
+ *  5 AUTONOMOUS PLANNING  -> transitions berisi PLANNING, atau plan_json ada
+ *  6 POLICY CHECK         -> plan tersimpan DAN status task mencapai planned/awaiting_approval/
+ *                            executed/verified/blocked (policy engine menggerbang execute;
+ *                            hasil per-step terlihat di ExecutionTrace)
+ *  7 APPROVAL IF REQUIRED -> approval_requests terbaru: pending=menunggu, approved=selesai,
+ *                            rejected/expired=ditolak; plan tanpa tool tulis = tidak diperlukan
+ *  8 TOOL EXECUTION       -> tool_executions ada (status per-step: ok/error/timeout/skipped/blocked)
+ *  9 INDEPENDENT VERIFICATION -> verification_results ada (VERIFIED / FAILED / UNVERIFIED)
+ * 10 COMPLETION           -> task.status === 'verified' (executed = menunggu verifikasi)
+ * Tahap yang belum tercapai TIDAK PERNAH ditampilkan sebagai selesai.
+ */
+function computePipeline(task, transitions, executions, verifications, approval) {
+  const toStates = new Set((transitions || []).map((t) => t.to_state));
+  const has = (s) => toStates.has(s);
+  const cls = task.classification || null;
+  const ext = task.extraction || null;
+  const plan = task.plan || null;
+  const ctx = task.context || null;
+  const st = String(task.status || "");
+  const quarantined = !!(ext && Array.isArray(ext.clarification_flags) && ext.clarification_flags.indexOf("security_quarantine") !== -1);
+  const tools = plan && Array.isArray(plan.required_tools) ? plan.required_tools : [];
+  const writeTools = tools.filter((t) => /create|send|delete|update/i.test(String(t)));
+  const execOk = executions.filter((e) => e.status === "ok").length;
+  const execErr = executions.filter((e) => e.status === "error" || e.status === "timeout").length;
+  const verOk = verifications.filter((v) => v.status === "VERIFIED").length;
+  const verBad = verifications.filter((v) => v.status === "FAILED").length;
+  const verUn = verifications.filter((v) => v.status === "UNVERIFIED").length;
+  const gated = ["planned", "awaiting_approval", "executed", "verified", "blocked"].indexOf(st) !== -1;
+
+  const stages = [
+    { name: "EMAIL INGESTION", state: "done", label: "Selesai", detail: "Diterima " + fmtTime(task.created_at) + " · key <code>" + escapeHtml(task.idempotency_key || "") + "</code>" },
+    { name: "CLASSIFICATION", state: has("CLASSIFYING") || cls ? "done" : (st === "received" ? "current" : "pending"), label: "", detail: cls ? ("Kategori <code>" + escapeHtml(cls.category || "?") + "</code> · confidence " + escapeHtml(String(cls.confidence != null ? cls.confidence : "?"))) : "Belum diklasifikasi" },
+    { name: "TASK EXTRACTION", state: has("EXTRACTING") || ext ? "done" : (cls ? "current" : "pending"), label: "", detail: ext ? ("Tanggal " + escapeHtml(ext.date || "—") + " · jam " + escapeHtml(ext.time || "—") + (ext.duration_minutes != null ? " · " + escapeHtml(String(ext.duration_minutes)) + " mnt" : "")) : "Belum diekstrak" },
+    { name: "CONTEXT RETRIEVAL", state: ctx ? "done" : (ext ? "current" : "pending"), label: "", detail: ctx ? ("Konteks dibangun" + (ctx.source ? " · sumber " + escapeHtml(ctx.source) : "")) : "Belum diambil" },
+    { name: "AUTONOMOUS PLANNING", state: quarantined ? "attention" : (has("PLANNING") || plan ? "done" : (ext ? "current" : "pending")), label: "", detail: quarantined ? "Dikarantina — injeksi terdeteksi, plan menjadi klarifikasi tanpa tool." : (plan ? escapeHtml(plan.summary || "Plan dibuat") + (tools.length ? " · tools: <code>" + tools.map(escapeHtml).join(", ") + "</code>" : "") : "Belum direncanakan") },
+    { name: "POLICY CHECK", state: quarantined ? "attention" : (gated ? "done" : (plan ? "current" : "pending")), label: "", detail: quarantined ? "Policy menahan eksekusi — menunggu review manusia." : (gated ? "Plan lolos validasi dan masuk tahap bergerbang." : (plan ? "Plan tersimpan, menunggu masuk tahap bergerbang." : "Belum ada plan")) },
+    { name: "APPROVAL IF REQUIRED", state: "pending", label: "", detail: "" },
+    { name: "TOOL EXECUTION", state: executions.length ? (execErr ? "blocked" : "done") : (approval && approval.status === "approved" ? "current" : "pending"), label: "", detail: executions.length ? (executions.length + " langkah · " + execOk + " ok" + (execErr ? " · " + execErr + " gagal" : "") + " · mode " + escapeHtml(executions[0].mode || "?")) : "Belum ada eksekusi" },
+    { name: "INDEPENDENT VERIFICATION", state: verifications.length ? (verBad ? "blocked" : (verUn ? "attention" : "done")) : (executions.length ? "current" : "pending"), label: "", detail: verifications.length ? (verOk + " VERIFIED" + (verBad ? " · " + verBad + " FAILED" : "") + (verUn ? " · " + verUn + " UNVERIFIED" : "")) : "Belum ada verifikasi read-back" },
+    { name: "COMPLETION", state: st === "verified" ? "done" : (st === "executed" ? "current" : (st === "failed" || st === "blocked" ? "blocked" : "pending")), label: "", detail: st === "verified" ? "Semua efek samping terverifikasi." : (st === "executed" ? "Dieksekusi, menunggu verifikasi." : (st === "failed" ? "Agent gagal." : (st === "blocked" ? "Diblokir kill switch." : "Status task: " + st))) },
+  ];
+  // Stage 7: approval — dihitung terpisah karena punya 3 hasil (tidak diperlukan / menunggu / selesai / ditolak).
+  const s7 = stages[6];
+  if (!plan) { s7.state = "pending"; s7.detail = "Belum ada plan"; }
+  else if (writeTools.length === 0) { s7.state = "skipped"; s7.detail = "Tidak diperlukan — plan hanya berisi tool baca."; }
+  else if (!approval) { s7.state = "pending"; s7.detail = "Belum ada permintaan approval untuk " + writeTools.length + " tool tulis."; }
+  else if (approval.status === "pending") { s7.state = "current"; s7.detail = "Menunggu keputusan manusia · kedaluwarsa " + fmtTime(approval.expires_at); }
+  else if (approval.status === "approved") { s7.state = "done"; s7.detail = "Disetujui" + (approval.approved_by ? " oleh " + escapeHtml(approval.approved_by) : "") + " · sekali pakai"; }
+  else { s7.state = "blocked"; s7.detail = "Approval " + approval.status + " — eksekusi tidak dilanjutkan."; }
+  // Label state untuk semua tahap.
+  const labels = { done: "Selesai", current: "Berjalan", pending: "Menunggu", blocked: "Diblokir", attention: "Perhatian", skipped: "Tidak diperlukan" };
+  stages.forEach((s) => { s.label = labels[s.state] || s.state; });
+  return stages;
+}
+
+function renderPipelineInto(el, task, transitions, executions, verifications, approval) {
+  const stages = computePipeline(task, transitions, executions, verifications, approval);
+  el.innerHTML = '<ol class="pipeline">' + stages.map((s, i) =>
+    '<li class="' + s.state + '"><span class="stage-dot" aria-hidden="true">' + (s.state === "done" ? "✓" : (s.state === "blocked" ? "✕" : (s.state === "attention" ? "!" : String(i + 1)))) + '</span>' +
+    '<div class="stage-name">' + escapeHtml(s.name) + '<span class="stage-state ' + s.state + '">' + escapeHtml(s.label) + "</span></div>" +
+    '<div class="stage-detail">' + s.detail + "</div></li>"
+  ).join("") + "</ol>";
+}
+
+async function loadPipeline(taskId) {
+  const wrap = $("pipelineWrap");
+  const task = state.tasks.find((t) => t.id === taskId);
+  if (!task) { wrap.innerHTML = emptyBlock("✉", "Task tidak ditemukan", "Pilih task lain dari daftar."); return; }
+  wrap.innerHTML = loadingBlock("Memuat alur agen…");
+  $("pipelineTaskBadge").textContent = task.status || "";
+  $("pipelineTaskBadge").className = "badge " + (task.status === "verified" || task.status === "executed" ? "green" : task.status === "awaiting_approval" ? "amber" : task.status === "failed" || task.status === "blocked" ? "red" : "cyan");
+  try {
+    const [tr, ex, ap] = await Promise.all([
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/transitions"),
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/executions"),
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/approval"),
+    ]);
+    const transitions = (tr && tr.transitions) || [];
+    const executions = (ex && ex.executions) || [];
+    const verifications = (ex && ex.verifications) || [];
+    const approval = (ap && ap.approval_request) || null;
+    renderPipelineInto(wrap, task, transitions, executions, verifications, approval);
+  } catch (err) {
+    wrap.innerHTML = errorBlock("Gagal memuat alur", err.message || "Terjadi kesalahan jaringan.");
   }
 }
 
-async function loadKillSwitch() {
-  try {
-    const data = await call("GET", "/api/admin/kill-switch");
-    killSwitchOn = data && (data.kill_switch === "1" || data.kill_switch === 1 || data.kill_switch === true);
-    if (data && data.account) {
-      killBadge.textContent = "Kill switch: AKTIF (account)";
-    }
-    if (data && data.admin_protected === false) {
-      killBadge.title = "Peringatan: endpoint admin tidak dilindungi ADMIN_TOKEN.";
-    }
-    renderKillSwitch();
-  } catch (err) {
-    killBadge.textContent = "Kill switch: tidak diketahui";
-  }
+/* ================= Component 12: ReliabilityChart (SVG, data nyata) ================= */
+function barChartRows(title, items) {
+  // items: [{label, value, tone}]
+  const max = Math.max(1, ...items.map((i) => i.value));
+  const rowH = 26, top = 8, w = 560;
+  const h = top + items.length * rowH + 4;
+  let y = top;
+  const rows = items.map((it) => {
+    const bw = Math.max(it.value > 0 ? 4 : 0, Math.round((it.value / max) * 360));
+    const s = '<text class="bar-label" x="0" y="' + (y + 15) + '">' + escapeHtml(it.label) + '</text>' +
+      '<rect class="bar-track" x="150" y="' + (y + 3) + '" width="360" height="14" rx="3"/>' +
+      '<rect class="bar-fill-' + it.tone + '" x="150" y="' + (y + 3) + '" width="' + bw + '" height="14" rx="3"/>' +
+      '<text class="bar-value" x="518" y="' + (y + 15) + '">' + it.value + "</text>";
+    y += rowH;
+    return s;
+  }).join("");
+  return '<h3 style="font-size:14px;margin:14px 0 2px">' + escapeHtml(title) + '</h3>' +
+    '<svg class="chart" viewBox="0 0 ' + w + " " + h + '" role="img" aria-label="' + escapeHtml(title) + '">' + rows + "</svg>";
+}
+function renderReliabilityChart() {
+  const el = $("reliabilityChart");
+  if (!state.tasks.length && !state.metrics) { el.innerHTML = loadingBlock("Memuat grafik…"); return; }
+  const order = ["received", "extracted", "planned", "awaiting_approval", "executed", "verified", "blocked", "failed"];
+  const counts = {};
+  state.tasks.forEach((t) => { counts[t.status] = (counts[t.status] || 0) + 1; });
+  const tones = { received: "cyan", extracted: "cyan", planned: "cyan", awaiting_approval: "amber", executed: "green", verified: "green", blocked: "red", failed: "red" };
+  const taskRows = order.filter((s) => counts[s]).map((s) => ({ label: s, value: counts[s], tone: tones[s] }));
+  const a = state.metrics ? state.metrics.actions : { completed: 0, failed: 0, timeout: 0, skipped: 0, blocked: 0 };
+  const actionRows = [
+    { label: "completed", value: a.completed, tone: "green" },
+    { label: "failed", value: a.failed, tone: "red" },
+    { label: "timeout", value: a.timeout, tone: "amber" },
+    { label: "skipped", value: a.skipped, tone: "grey" },
+    { label: "blocked", value: a.blocked, tone: "red" },
+  ];
+  el.innerHTML =
+    (taskRows.length ? barChartRows("Task berdasarkan status (" + state.tasks.length + " task)", taskRows)
+      : emptyBlock("▦", "Belum ada task", "Ingest email pertama untuk melihat distribusi status.")) +
+    barChartRows("Aksi berdasarkan hasil", actionRows);
 }
 
-killToggleBtn.addEventListener("click", async function () {
-  const target = !killSwitchOn;
-  const msg = target
-    ? "Aktifkan kill switch? Semua eksekusi agen akan dihentikan."
-    : "Matikan kill switch? Eksekusi agen diizinkan kembali.";
-  if (!window.confirm(msg)) return;
-  setBusy([killToggleBtn], true);
-  try {
-    const data = await call("POST", "/api/admin/kill-switch", { enabled: target });
-    if (data && data.ok) {
-      killSwitchOn = data.kill_switch === "1" || data.kill_switch === 1 || data.kill_switch === true;
-    } else if (data && data.error) {
-      window.alert("Gagal mengubah kill switch: " + data.error + (String(data.error).indexOf("token") !== -1 ? " (token admin salah / wajib — isi kolom Token admin di header)" : ""));
-    }
-    renderKillSwitch();
-  } catch (err) {
-    window.alert("Gagal mengubah kill switch: " + err.message);
-  } finally {
-    setBusy([killToggleBtn], false);
+/* ================= Component 4: ActivityTimeline ================= */
+function renderActivityTimeline() {
+  const el = $("activityTimeline");
+  const entries = state.audit.slice(0, 12);
+  if (!entries.length) {
+    el.innerHTML = '<li>' + emptyBlock("≣", "Belum ada aktivitas", "Audit log kosong — ingest email pertama untuk memulai.") + "</li>";
+    return;
   }
-});
+  el.innerHTML = entries.map((en) => {
+    const hot = /injection|kill|reject|failed/i.test(en.action || "");
+    const good = /verified|approved|executed/i.test(en.action || "");
+    const warn = /quarantine|awaiting|clarification/i.test(en.action || "");
+    const cls = hot ? "hot" : good ? "good" : warn ? "warn" : "";
+    return '<li class="' + cls + '"><span class="t-dot" aria-hidden="true"></span>' +
+      '<div class="t-action">' + escapeHtml(en.action || "") + "</div>" +
+      '<div class="t-meta">Task ' + escapeHtml(en.task_id || "—") + " · " + escapeHtml(fmtTime(en.created_at)) + " · " + escapeHtml(relTime(en.created_at)) + "</div>" +
+      (en.detail ? '<div class="t-detail">' + escapeHtml(en.detail) + "</div>" : "") + "</li>";
+  }).join("");
+}
 
-/* ---------- Ingest ---------- */
-ingestKeyInput.value = newIdempotencyKey();
-$("regenKeyBtn").addEventListener("click", function () {
-  ingestKeyInput.value = newIdempotencyKey();
-});
+/* ================= Security summary (overview) ================= */
+function renderSecuritySummary() {
+  const el = $("securitySummary");
+  const ks = state.killSwitch;
+  const m = state.metrics;
+  const v = state.auditVerify;
+  const evs = state.secEvents.slice(0, 3);
+  el.innerHTML =
+    '<ul class="clean">' +
+    '<li><b>Kill switch</b> — ' + (ks ? ((ks.account ? "account AKTIF" : "account mati") + " · " + (ks.execution ? "execution AKTIF" : "execution mati") + (ks.admin_protected === false ? ' · <span class="pill amber">admin tanpa token</span>' : "")) : "…") + "</li>" +
+    '<li><b>Rantai audit</b> — ' + (v ? (v.verified ? '<span class="pill green">TERVERIFIKASI</span> ' + v.checked + " dicek, " + (v.legacy_count || 0) + " legacy" : '<span class="pill red">BERMASALAH</span> ' + escapeHtml((v.issues || []).join(", "))) : "…") + "</li>" +
+    '<li><b>Security events</b> — ' + (m ? m.security_events + " total" : "…") + (evs.length ? "<div class=\"meta\">Terbaru: " + evs.map((e) => escapeHtml(e.event_type || "") + " (" + escapeHtml(e.severity || "") + ")").join(" · ") + "</div>" : "") + "</li>" +
+    '<li><b>Approval menunggu</b> — ' + (m ? m.pending_approvals : "…") + "</li>" +
+    "</ul>";
+}
 
-ingestForm.addEventListener("submit", async function (ev) {
-  ev.preventDefault();
-  setBusy([ingestBtn], true);
-  ingestResult.textContent = "";
-  try {
-    const data = await call("POST", "/api/ingest", {
-      idempotency_key: ingestKeyInput.value.trim(),
-      subject: $("ingestSubject").value.trim(),
-      from: $("ingestFrom").value.trim(),
-      body: $("ingestBody").value
+/* ================= Component 5: TaskTable ================= */
+function renderTaskTable() {
+  const body = $("taskTableBody");
+  const st = $("taskTableState");
+  const tasks = state.tasks;
+  $("taskCountLine").textContent = tasks.length ? tasks.length + " task (maks 50 terbaru)" : "Belum ada task.";
+  if (!tasks.length) {
+    body.innerHTML = "";
+    st.innerHTML = emptyBlock("✉", "Belum ada task", "Ingest email pertama dari Operator Console untuk membuat task.");
+    return;
+  }
+  st.innerHTML = "";
+  body.innerHTML = tasks.map((t) => {
+    const cat = t.classification && t.classification.category ? t.classification.category : "—";
+    return '<tr class="clickable" data-task-id="' + escapeHtml(t.id) + '" tabindex="0">' +
+      '<th scope="row"><div class="cell-main">' + escapeHtml(t.subject || "(tanpa subject)") + '</div><div class="cell-sub">' + escapeHtml(t.from || "") + ' · <code>' + escapeHtml(t.id) + "</code></div></th>" +
+      '<td data-label="Kategori">' + escapeHtml(cat) + "</td>" +
+      '<td data-label="Status">' + statusPill(t.status) + "</td>" +
+      '<td data-label="Diperbarui">' + escapeHtml(fmtTime(t.updated_at || t.created_at)) + '<div class="cell-sub">' + escapeHtml(relTime(t.updated_at || t.created_at)) + "</div></td>" +
+      "</tr>";
+  }).join("");
+  body.querySelectorAll("tr[data-task-id]").forEach((tr) => {
+    const open = () => openTaskDetail(tr.dataset.taskId);
+    tr.addEventListener("click", open);
+    tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+  });
+}
+
+/* ================= Component 11: AuditLogTable ================= */
+function renderAuditTable() {
+  const body = $("auditTableBody");
+  const st = $("auditTableState");
+  const entries = state.audit;
+  $("auditCountLine").textContent = entries.length ? entries.length + " entri terbaru" : "Belum ada entri.";
+  if (!entries.length) {
+    body.innerHTML = "";
+    st.innerHTML = emptyBlock("≣", "Belum ada entri audit", "Audit log kosong.");
+    return;
+  }
+  st.innerHTML = "";
+  body.innerHTML = entries.map((en) =>
+    "<tr>" +
+    '<th scope="row">' + escapeHtml(en.action || "") + "</th>" +
+    '<td data-label="Task"><code>' + escapeHtml(en.task_id || "—") + "</code></td>" +
+    '<td data-label="Detail">' + escapeHtml(en.detail || "") + "</td>" +
+    '<td data-label="Waktu">' + escapeHtml(fmtTime(en.created_at)) + "</td>" +
+    "</tr>"
+  ).join("");
+}
+
+/* ================= Component 9: KillSwitchPanel ================= */
+function renderKillSwitchPanel() {
+  const el = $("killSwitchPanel");
+  const ks = state.killSwitch;
+  if (!ks) { el.innerHTML = loadingBlock("Memuat kill switch…"); return; }
+  const scopeCard = (scope, title, desc, on) =>
+    '<div class="ks-scope' + (on ? " on" : "") + '"><h3>' + title + ' ' + (on ? '<span class="pill red">AKTIF</span>' : '<span class="pill green">MATI</span>') + "</h3><p>" + desc + "</p>" +
+    '<button type="button" class="btn ' + (on ? "primary" : "danger") + '" data-ks-scope="' + scope + '" data-ks-target="' + (on ? "0" : "1") + '">' + (on ? "Matikan" : "Aktifkan") + "</button></div>";
+  el.innerHTML = '<div class="ks-grid">' +
+    scopeCard("execution", "Execution scope", "Memblokir efek samping baru. Dicek ulang sebelum setiap langkah tulis.", ks.execution) +
+    scopeCard("account", "Account scope", "Menghentikan eksekusi task baru (ingest dan agent-run ditolak).", ks.account) +
+    "</div>";
+  const badge = $("ksAdminBadge");
+  badge.textContent = ks.admin_protected ? "Admin: dilindungi token" : "Admin: TANPA TOKEN";
+  badge.className = "badge " + (ks.admin_protected ? "green" : "amber");
+  el.querySelectorAll("[data-ks-scope]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const scope = btn.dataset.ksScope;
+      const target = btn.dataset.ksTarget === "1";
+      const ok = await confirmDialog({
+        title: (target ? "Aktifkan" : "Matikan") + " kill switch (" + scope + ")?",
+        body: target
+          ? "<b>Semua eksekusi agen akan dihentikan</b> untuk scope " + escapeHtml(scope) + ". Task yang menunggu approval akan dijeda. Efek samping yang sudah selesai <b>tidak bisa dibatalkan</b>."
+          : "Eksekusi agen diizinkan kembali untuk scope " + escapeHtml(scope) + ". Task yang dijeda akan dipulihkan.",
+        okLabel: target ? "Ya, aktifkan" : "Ya, matikan",
+        danger: target,
+      });
+      if (!ok) return;
+      setBusy([btn], true);
+      try {
+        const data = await call("POST", "/api/admin/kill-switch", { enabled: target, scope, actor: "dashboard" });
+        if (data && data.ok) {
+          await loadKillSwitch();
+          renderKillSwitchPanel(); renderSystemStatus(); renderSecuritySummary();
+          await loadMetricsData(); renderMetrics();
+        } else {
+          await confirmDialog({ title: "Gagal mengubah kill switch", body: escapeHtml((data && data.error) || "Terjadi kesalahan.") + (String((data && data.error) || "").indexOf("token") !== -1 ? "<br>Isi kolom <b>Token admin</b> di header." : ""), okLabel: "Tutup", danger: false });
+        }
+      } catch (err) {
+        await confirmDialog({ title: "Gagal mengubah kill switch", body: escapeHtml(err.message), okLabel: "Tutup", danger: false });
+      } finally { setBusy([btn], false); }
     });
-    showJson(ingestPre, data);
-    if (data && data.ok && data.task && data.task.id) {
-      const id = data.task.id;
-      ingestResult.textContent = "Task dibuat: " + id;
-      agentTaskId.value = id;
-      classicTaskId.value = id;
-      ingestKeyInput.value = newIdempotencyKey();
-      await refreshTasksAndAudit();
-    }
-  } catch (err) {
-    showError(ingestPre, err);
-  } finally {
-    setBusy([ingestBtn], false);
-  }
-});
+  });
+}
 
-/* ---------- Agent Core (Fase 2) ---------- */
+/* ================= Component 8: SecurityEventCard ================= */
+function renderSecEvents() {
+  const el = $("secEventList");
+  const evs = state.secEvents;
+  if (!evs.length) {
+    el.innerHTML = emptyBlock("⛨", "Tidak ada security event", "Belum ada kejadian keamanan yang tercatat.");
+    return;
+  }
+  el.innerHTML = '<ul class="clean">' + evs.map((e) =>
+    "<li><b>" + escapeHtml(e.event_type || "") + "</b> " + '<span class="pill ' + (e.severity === "high" ? "red" : e.severity === "medium" ? "amber" : "") + '">' + escapeHtml(e.severity || "") + "</span>" +
+    '<div class="meta">Task ' + escapeHtml(e.task_id || "—") + " · " + escapeHtml(fmtTime(e.created_at)) + " · " + escapeHtml(relTime(e.created_at)) + "</div>" +
+    (e.detail ? "<div>" + escapeHtml(e.detail) + "</div>" : "") + "</li>"
+  ).join("") + "</ul>";
+}
+
+function renderAuditVerify() {
+  const el = $("auditVerifyBox");
+  const v = state.auditVerify;
+  if (!v) { el.innerHTML = loadingBlock("Memuat hasil verifikasi…"); return; }
+  el.innerHTML = v.verified
+    ? '<div class="callout green"><b>Rantai audit terverifikasi.</b> ' + v.checked + " event dicek, " + (v.legacy_count || 0) + " entri legacy (sebelum rantai hash) dihitung bukan diverifikasi, 0 masalah.</div>"
+    : '<div class="callout red"><b>Rantai audit bermasalah.</b> ' + escapeHtml((v.issues || []).join("; ")) + "</div>";
+}
+
+/* ================= Component 10: ExecutionTrace + 7: ApprovalCard ================= */
+function renderExecutionTrace(executions, verifications) {
+  if (!executions.length) return emptyBlock("⚙", "Belum ada eksekusi", "Task ini belum menjalankan tool apa pun.");
+  const verByTool = {};
+  verifications.forEach((v) => { verByTool[v.tool_name] = v; });
+  return '<ol class="trace">' + executions.map((e, i) => {
+    const v = verByTool[e.tool_name];
+    const cls = e.status === "ok" ? "ok" : (e.status === "error" || e.status === "timeout") ? "err" : "skip";
+    return '<li class="' + cls + '"><span class="step-no" aria-hidden="true">' + (i + 1) + '</span><div class="trace-body">' +
+      '<div class="trace-tool">' + escapeHtml(e.tool_name) + " " + statusPill(e.status) + (v ? " " + statusPill(v.status) : "") + "</div>" +
+      '<div class="trace-meta">mode ' + escapeHtml(e.mode || "?") + (e.duration_ms != null ? " · " + e.duration_ms + " ms" : "") + (e.result_reference ? " · ref <code>" + escapeHtml(e.result_reference) + "</code>" : "") + (e.error ? " · " + escapeHtml(e.error) : "") + "</div>" +
+      "</div></li>";
+  }).join("") + "</ol>";
+}
+
+function approvalCardHtml(approval, task) {
+  if (!approval) {
+    return '<div class="callout amber"><b>Belum ada permintaan approval.</b> Approval dibuat saat plan disetujui dari alur klasik, atau saat execute membutuhkan persetujuan untuk tool tulis.</div>';
+  }
+  const tools = (() => { try { return JSON.parse(approval.tool_names_json || "[]"); } catch (e) { return []; } })();
+  return '<div class="callout ' + (approval.status === "approved" ? "green" : approval.status === "pending" ? "amber" : "red") + '">' +
+    "<b>Approval " + escapeHtml(approval.status) + "</b> · " + escapeHtml(approval.action || "") +
+    "<br>Tools: <code>" + tools.map(escapeHtml).join(", ") + "</code>" +
+    "<br>Payload hash: <code>" + escapeHtml((approval.payload_hash || "").slice(0, 16)) + "…</code>" +
+    "<br>Kedaluwarsa: " + escapeHtml(fmtTime(approval.expires_at)) + (approval.used_at ? " · dipakai " + escapeHtml(fmtTime(approval.used_at)) : "") +
+    (approval.approved_by ? " · oleh " + escapeHtml(approval.approved_by) : "") +
+    "</div>";
+}
+
+/* ================= Component 6: TaskDetailPanel ================= */
+const taskDlg = $("taskDialog");
+async function openTaskDetail(taskId) {
+  const body = $("taskDialogBody");
+  $("taskDialogTitle").textContent = "Detail Task";
+  body.innerHTML = loadingBlock("Memuat detail task…");
+  if (!taskDlg.open) taskDlg.showModal();
+  try {
+    const [tRes, tr, ex, ap, rec] = await Promise.all([
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId)),
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/transitions"),
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/executions"),
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/approval"),
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/recovery"),
+    ]);
+    const task = tRes && tRes.task;
+    if (!task) { body.innerHTML = errorBlock("Task tidak ditemukan", "ID task tidak ada di backend."); return; }
+    const transitions = (tr && tr.transitions) || [];
+    const executions = (ex && ex.executions) || [];
+    const verifications = (ex && ex.verifications) || [];
+    const approval = (ap && ap.approval_request) || null;
+    const recovery = (rec && rec.recovery) || null;
+    const ext = task.extraction || null;
+    const plan = task.plan || null;
+    const cls = task.classification || null;
+    const quarantined = !!(ext && Array.isArray(ext.clarification_flags) && ext.clarification_flags.indexOf("security_quarantine") !== -1);
+    body.innerHTML =
+      (quarantined ? '<div class="callout red"><b>Karantina keamanan.</b> Email ini mengandung konten yang terdeteksi sebagai injeksi instruksi. Tidak ada tool yang dijalankan — review manual diperlukan.</div>' : "") +
+      '<h3 style="font-size:16px;margin-bottom:6px">' + escapeHtml(task.subject || "(tanpa subject)") + " " + statusPill(task.status) + "</h3>" +
+      '<p style="color:var(--muted);font-size:13px">Dari ' + escapeHtml(task.from || "") + " · " + escapeHtml(fmtTime(task.created_at)) + ' · ID <code>' + escapeHtml(task.id) + "</code></p>" +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0">' +
+      "<div><b>Kategori</b><br>" + escapeHtml(cls ? (cls.category || "—") + " (" + (cls.confidence != null ? cls.confidence : "?") + ")" : "—") + "</div>" +
+      "<div><b>Tanggal</b><br>" + escapeHtml(ext ? (ext.date || "—") + " " + (ext.time || "") : "—") + "</div>" +
+      "<div><b>Durasi</b><br>" + escapeHtml(ext && ext.duration_minutes != null ? ext.duration_minutes + " menit" : "—") + "</div>" +
+      "<div><b>Sumber</b><br>" + escapeHtml(task.context && task.context.source ? task.context.source : "—") + "</div></div>" +
+      (ext && ext.summary ? "<p style=\"font-size:14px\">" + escapeHtml(ext.summary) + "</p>" : "") +
+      (plan && plan.summary ? '<p style="font-size:14px;color:var(--muted)">' + escapeHtml(plan.summary) + "</p>" : "") +
+      (plan && plan.clarification_questions && plan.clarification_questions.length ? '<div class="callout amber"><b>Butuh klarifikasi:</b><br>' + plan.clarification_questions.map(escapeHtml).join("<br>") + "</div>" : "") +
+      '<h3 style="font-size:15px;margin:18px 0 8px">Alur Agen</h3><div id="dlgPipeline"></div>' +
+      '<h3 style="font-size:15px;margin:18px 0 8px">Jejak Eksekusi</h3><div id="dlgTrace"></div>' +
+      '<h3 style="font-size:15px;margin:18px 0 8px">Approval</h3><div id="dlgApproval"></div>' +
+      '<div class="row"><button type="button" class="btn primary" id="dlgApproveBtn">Approve</button>' +
+      '<button type="button" class="btn" id="dlgRejectBtn">Reject</button>' +
+      '<button type="button" class="btn" id="dlgRecoverBtn">Cek Recovery</button></div>' +
+      '<pre class="out" id="dlgPre"></pre>' +
+      (recovery ? '<div class="callout cyan" style="margin-top:12px"><b>Recovery:</b> ' + recovery.executions + " eksekusi · " + recovery.verifications + " verifikasi · " + recovery.uncertain.length + " tidak pasti · aman dilanjutkan: <b>" + (recovery.safe_to_resume ? "ya" : "tidak") + "</b></div>" : "");
+    renderPipelineInto($("dlgPipeline"), task, transitions, executions, verifications, approval);
+    $("dlgTrace").innerHTML = renderExecutionTrace(executions, verifications);
+    $("dlgApproval").innerHTML = approvalCardHtml(approval, task);
+    const show = (d) => showJson($("dlgPre"), d);
+    $("dlgApproveBtn").addEventListener("click", async () => {
+      const ok = await confirmDialog({ title: "Setujui eksekusi plan ini?", body: "Approval terikat ke payload saat ini (hash), kedaluwarsa 24 jam, dan hanya bisa dipakai sekali. Bila plan berubah setelah ini, approval tidak berlaku.", okLabel: "Ya, approve", danger: false });
+      if (!ok) return;
+      const d = await call("POST", "/api/tasks/" + encodeURIComponent(taskId) + "/approve", approval && approval.status === "pending" ? { approval_request_id: approval.id, approved_by: "dashboard" } : { approved_by: "dashboard" });
+      show(d); if (d && d.ok) { await refreshAll(); openTaskDetail(taskId); }
+    });
+    $("dlgRejectBtn").addEventListener("click", async () => {
+      const ok = await confirmDialog({ title: "Tolak approval untuk task ini?", body: "Task tidak akan dieksekusi sampai ada approval baru.", okLabel: "Ya, tolak" });
+      if (!ok) return;
+      const d = await call("POST", "/api/tasks/" + encodeURIComponent(taskId) + "/reject", approval && approval.status === "pending" ? { approval_request_id: approval.id, rejected_by: "dashboard" } : { rejected_by: "dashboard" });
+      show(d); if (d && d.ok) { await refreshAll(); openTaskDetail(taskId); }
+    });
+    $("dlgRecoverBtn").addEventListener("click", async () => {
+      const d = await call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/recovery");
+      show(d);
+    });
+  } catch (err) {
+    body.innerHTML = errorBlock("Gagal memuat detail", err.message || "Terjadi kesalahan jaringan.");
+  }
+}
+$("taskDialogCloseBtn").addEventListener("click", () => taskDlg.close());
+if (!("closedBy" in HTMLDialogElement.prototype)) {
+  taskDlg.addEventListener("pointerdown", (e) => {
+    const r = taskDlg.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) taskDlg.dataset.outside = "1";
+  });
+  taskDlg.addEventListener("pointerup", (e) => {
+    const r = taskDlg.getBoundingClientRect();
+    if (taskDlg.dataset.outside === "1" && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) taskDlg.close();
+    delete taskDlg.dataset.outside;
+  });
+}
+
+/* ================= Data loading ================= */
+async function loadHealth() {
+  try { state.health = await call("GET", "/api/health"); }
+  catch (e) { state.health = null; state.loadError = e; }
+  renderSystemStatus();
+}
+async function loadKillSwitch() {
+  try { state.killSwitch = await call("GET", "/api/admin/kill-switch"); }
+  catch (e) { state.killSwitch = null; }
+  renderSystemStatus();
+}
+async function loadMode() {
+  try { const d = await call("GET", "/api/execution/mode"); state.mode = d.mode || "?"; $("execModeBadge").textContent = "Mode: " + state.mode; }
+  catch (e) { state.mode = "?"; }
+  renderSystemStatus();
+}
+async function loadMetricsData() {
+  try { const d = await call("GET", "/api/metrics"); state.metrics = d.metrics || null; }
+  catch (e) { state.metrics = null; }
+}
+async function loadTasksData() {
+  try { const d = await call("GET", "/api/tasks"); state.tasks = (d && d.tasks) || []; }
+  catch (e) { state.tasks = []; }
+}
+async function loadAuditData() {
+  try { const d = await call("GET", "/api/audit"); state.audit = (d && d.entries) || []; }
+  catch (e) { state.audit = []; }
+}
+async function loadSecEventsData() {
+  try { const d = await call("GET", "/api/security/events?limit=20"); state.secEvents = (d && d.events) || []; }
+  catch (e) { state.secEvents = []; }
+}
+async function loadAuditVerifyData() {
+  try { state.auditVerify = await call("GET", "/api/audit/verify"); }
+  catch (e) { state.auditVerify = null; }
+}
+async function loadToolsData() {
+  try { const d = await call("GET", "/api/tools"); state.tools = (d && d.tools) || []; }
+  catch (e) { state.tools = []; }
+}
+
+function populatePipelineSelect() {
+  const sel = $("pipelineTaskSelect");
+  const prev = sel.value || state.pipelineTaskId;
+  sel.innerHTML = state.tasks.slice(0, 20).map((t) =>
+    '<option value="' + escapeHtml(t.id) + '">' + escapeHtml((t.subject || "(tanpa subject)") + " — " + t.status) + "</option>"
+  ).join("");
+  if (!state.tasks.length) { sel.innerHTML = '<option value="">(belum ada task)</option>'; return; }
+  if (prev && state.tasks.some((t) => t.id === prev)) { sel.value = prev; state.pipelineTaskId = prev; }
+  else { state.pipelineTaskId = state.tasks[0].id; sel.value = state.pipelineTaskId; }
+}
+
+async function refreshAll() {
+  await Promise.all([loadHealth(), loadKillSwitch(), loadMode(), loadMetricsData(), loadTasksData(), loadAuditData(), loadSecEventsData(), loadAuditVerifyData()]);
+  renderMetrics(); renderReliabilityChart(); renderActivityTimeline(); renderSecuritySummary();
+  renderTaskTable(); renderAuditTable(); renderKillSwitchPanel(); renderSecEvents(); renderAuditVerify();
+  populatePipelineSelect();
+  if (state.pipelineTaskId) await loadPipeline(state.pipelineTaskId);
+}
+
+/* ================= Operator actions (fungsi lama dipertahankan) ================= */
 function requireTaskId(input) {
   const id = input.value.trim();
-  if (!id) { window.alert("Isi Task ID dulu."); return null; }
+  if (!id) { confirmDialog({ title: "Task ID kosong", body: "Isi Task ID dulu.", okLabel: "OK", danger: false }); return null; }
   return id;
 }
+function fillTaskIds(id) {
+  ["agentTaskId", "classicTaskId", "execTaskId", "approvalTaskId"].forEach((k) => { const el = $(k); if (el) el.value = id; });
+}
+
+$("ingestKey").value = newIdempotencyKey();
+$("regenKeyBtn").addEventListener("click", () => { $("ingestKey").value = newIdempotencyKey(); });
+$("ingestForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  setBusy([$("ingestBtn")], true);
+  $("ingestResult").innerHTML = "";
+  try {
+    const data = await call("POST", "/api/ingest", {
+      idempotency_key: $("ingestKey").value.trim(),
+      subject: $("ingestSubject").value.trim(),
+      from: $("ingestFrom").value.trim(),
+      body: $("ingestBody").value,
+    });
+    showJson($("ingestPre"), data);
+    if (data && data.ok && data.task && data.task.id) {
+      $("ingestResult").innerHTML = '<div class="callout green">Task dibuat: <code>' + escapeHtml(data.task.id) + "</code>" + (data.deduplicated ? " (duplikat — task sudah ada)" : "") + "</div>";
+      fillTaskIds(data.task.id);
+      $("ingestKey").value = newIdempotencyKey();
+      await refreshAll();
+    }
+  } catch (err) { showError($("ingestPre"), err); }
+  finally { setBusy([$("ingestBtn")], false); }
+});
 
 function renderAgentSummary(data) {
-  if (!data || data.error) { agentSummary.textContent = ""; return; }
-  const c = (data.classification || {});
-  const e = (data.extraction || {});
+  const el = $("agentSummary");
+  if (!data || data.error) { el.innerHTML = ""; return; }
+  const c = data.classification || {};
+  const e = data.extraction || {};
   const parts = [];
   if (data.status) parts.push("Status: <b>" + escapeHtml(data.status) + "</b>");
   if (c.category) parts.push("Kategori: <b>" + escapeHtml(c.category) + "</b>");
@@ -511,288 +1488,155 @@ function renderAgentSummary(data) {
   if (e.duration_minutes != null) parts.push("Durasi: <b>" + escapeHtml(e.duration_minutes) + " menit</b>");
   if (data.source) parts.push("Sumber: <b>" + escapeHtml(data.source) + "</b>");
   if (data.deduplicated) parts.push("Hasil dari cache (dedup)");
-  agentSummary.innerHTML = parts.length ? parts.join(" &middot; ") : "Tidak ada ringkasan.";
+  el.innerHTML = parts.length ? '<div class="callout cyan">' + parts.join(" &middot; ") + "</div>" : "";
 }
-
 async function runAgent(force) {
-  const id = requireTaskId(agentTaskId);
+  const id = requireTaskId($("agentTaskId"));
   if (!id) return;
-  setBusy([agentRunBtn, agentForceBtn, transitionsBtn], true);
-  agentSummary.textContent = "";
+  setBusy([$("agentRunBtn"), $("agentForceBtn"), $("transitionsBtn")], true);
+  $("agentSummary").innerHTML = "";
   try {
-    const body = force ? { force: true } : {};
-    const data = await call("POST", "/api/tasks/" + encodeURIComponent(id) + "/agent-run", body);
-    showJson(agentPre, data);
+    const data = await call("POST", "/api/tasks/" + encodeURIComponent(id) + "/agent-run", force ? { force: true } : {});
+    showJson($("agentPre"), data);
     renderAgentSummary(data);
-    if (data && data.ok) await refreshTasksAndAudit();
-  } catch (err) {
-    showError(agentPre, err);
-  } finally {
-    setBusy([agentRunBtn, agentForceBtn, transitionsBtn], false);
-  }
+    if (data && data.ok) await refreshAll();
+  } catch (err) { showError($("agentPre"), err); }
+  finally { setBusy([$("agentRunBtn"), $("agentForceBtn"), $("transitionsBtn")], false); }
 }
-
-agentRunBtn.addEventListener("click", function () { runAgent(false); });
-agentForceBtn.addEventListener("click", function () { runAgent(true); });
-
-transitionsBtn.addEventListener("click", async function () {
-  const id = requireTaskId(agentTaskId);
+$("agentRunBtn").addEventListener("click", () => runAgent(false));
+$("agentForceBtn").addEventListener("click", () => runAgent(true));
+$("transitionsBtn").addEventListener("click", async () => {
+  const id = requireTaskId($("agentTaskId"));
   if (!id) return;
-  setBusy([transitionsBtn], true);
-  try {
-    const data = await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/transitions");
-    showJson(agentPre, data);
-  } catch (err) {
-    showError(agentPre, err);
-  } finally {
-    setBusy([transitionsBtn], false);
-  }
+  setBusy([$("transitionsBtn")], true);
+  try { showJson($("agentPre"), await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/transitions")); }
+  catch (err) { showError($("agentPre"), err); }
+  finally { setBusy([$("transitionsBtn")], false); }
 });
 
-/* ---------- Alur Klasik (Fase 1) ---------- */
-function classicAction(pathSuffix, btn, extraBody) {
-  return async function () {
-    const id = requireTaskId(classicTaskId);
+function classicAction(pathSuffix, extraBody) {
+  return async () => {
+    const id = requireTaskId($("classicTaskId"));
     if (!id) return;
-    setBusy([extractBtn, planBtn, approveBtn, executeBtn], true);
+    setBusy([$("extractBtn"), $("planBtn"), $("approveBtn"), $("executeBtn")], true);
     try {
       const data = await call("POST", "/api/tasks/" + encodeURIComponent(id) + pathSuffix, extraBody);
-      showJson(classicPre, data);
-      if (pathSuffix === "/execute" && data && data.ok) await refreshTasksAndAudit();
-    } catch (err) {
-      showError(classicPre, err);
-    } finally {
-      setBusy([extractBtn, planBtn, approveBtn, executeBtn], false);
-    }
+      showJson($("classicPre"), data);
+      if (data && data.ok) await refreshAll();
+    } catch (err) { showError($("classicPre"), err); }
+    finally { setBusy([$("extractBtn"), $("planBtn"), $("approveBtn"), $("executeBtn")], false); }
   };
 }
+$("extractBtn").addEventListener("click", classicAction("/extract"));
+$("planBtn").addEventListener("click", classicAction("/plan"));
+$("approveBtn").addEventListener("click", classicAction("/approve", { approved_by: "dashboard" }));
+$("executeBtn").addEventListener("click", classicAction("/execute"));
 
-extractBtn.addEventListener("click", classicAction("/extract", extractBtn));
-planBtn.addEventListener("click", classicAction("/plan", planBtn));
-approveBtn.addEventListener("click", classicAction("/approve", approveBtn, { approved_by: "dashboard" }));
-executeBtn.addEventListener("click", classicAction("/execute", executeBtn));
-
-/* ---------- Tasks ---------- */
-async function loadTasks() {
-  setBusy([$("loadTasksBtn")], true);
-  try {
-    const data = await call("GET", "/api/tasks");
-    const list = $("taskList");
-    const empty = $("taskEmpty");
-    list.innerHTML = "";
-    const tasks = (data && data.tasks) || [];
-    if (!tasks.length) {
-      empty.textContent = "Belum ada task.";
-      empty.style.display = "";
-      return;
-    }
-    empty.style.display = "none";
-    tasks.forEach(function (t) {
-      const li = document.createElement("li");
-      li.innerHTML =
-        "<b>" + escapeHtml(t.subject || "(tanpa subject)") + "</b> " +
-        '<span class="status-pill">' + escapeHtml(t.status || "") + "</span>" +
-        '<div class="meta">ID: ' + escapeHtml(t.id || "") +
-        " &middot; Dari: " + escapeHtml(t.from || "") +
-        " &middot; " + escapeHtml(t.created_at || "") + "</div>";
-      li.addEventListener("click", function () {
-        agentTaskId.value = t.id;
-        classicTaskId.value = t.id;
-        execTaskId.value = t.id;
-      });
-      li.style.cursor = "pointer";
-      li.title = "Klik untuk memakai Task ID ini";
-      list.appendChild(li);
-    });
-  } catch (err) {
-    $("taskEmpty").textContent = "Gagal memuat tasks: " + err.message;
-    $("taskEmpty").style.display = "";
-  } finally {
-    setBusy([$("loadTasksBtn")], false);
-  }
+async function renderTools() {
+  const list = $("toolList");
+  if (state.tools === null) await loadToolsData();
+  if (!state.tools.length) { list.innerHTML = "<li>Belum ada tool terdaftar.</li>"; return; }
+  list.innerHTML = state.tools.map((t) =>
+    "<li><b>" + escapeHtml(t.tool_name || "") + "</b> " + '<span class="pill">' + escapeHtml(t.permission_level || "") + "</span>" +
+    '<div class="meta">' + escapeHtml(t.description || "") + " · timeout " + escapeHtml(String(t.timeout_ms || "")) + "ms · idempotency: " + escapeHtml(t.idempotency_requirement || "") + "</div></li>"
+  ).join("");
 }
-
-$("loadTasksBtn").addEventListener("click", loadTasks);
-
-/* ---------- Audit Log ---------- */
-async function loadAudit() {
-  setBusy([$("loadAuditBtn")], true);
-  try {
-    const data = await call("GET", "/api/audit");
-    const list = $("auditList");
-    const empty = $("auditEmpty");
-    list.innerHTML = "";
-    const entries = (data && data.entries) || [];
-    if (!entries.length) {
-      empty.textContent = "Belum ada entri audit.";
-      empty.style.display = "";
-      return;
-    }
-    empty.style.display = "none";
-    entries.forEach(function (en) {
-      const li = document.createElement("li");
-      li.innerHTML =
-        "<b>" + escapeHtml(en.action || "") + "</b>" +
-        '<div class="meta">Task: ' + escapeHtml(en.task_id || "-") +
-        " &middot; " + escapeHtml(en.created_at || "") + "</div>" +
-        (en.detail ? "<div>" + escapeHtml(en.detail) + "</div>" : "");
-      list.appendChild(li);
-    });
-  } catch (err) {
-    $("auditEmpty").textContent = "Gagal memuat audit: " + err.message;
-    $("auditEmpty").style.display = "";
-  } finally {
-    setBusy([$("loadAuditBtn")], false);
-  }
-}
-
-$("loadAuditBtn").addEventListener("click", loadAudit);
-
-/* ---------- Execution Engine (Fase 3) ---------- */
-async function loadExecMode() {
-  try {
-    const data = await call("GET", "/api/execution/mode");
-    $("execModeBadge").textContent = "Mode: " + (data.mode || "?");
-  } catch (err) {
-    $("execModeBadge").textContent = "Mode: ?";
-  }
-}
-
-async function loadTools() {
-  setBusy([$("loadToolsBtn")], true);
-  try {
-    const data = await call("GET", "/api/tools");
-    const list = $("toolList");
-    list.innerHTML = "";
-    ((data && data.tools) || []).forEach(function (t) {
-      const li = document.createElement("li");
-      li.innerHTML =
-        "<b>" + escapeHtml(t.tool_name || "") + "</b> " +
-        '<span class="status-pill">' + escapeHtml(t.permission_level || "") + "</span>" +
-        '<div class="meta">' + escapeHtml(t.description || "") +
-        " &middot; timeout " + escapeHtml(String(t.timeout_ms || "")) + "ms" +
-        " &middot; idempotency: " + escapeHtml(t.idempotency_requirement || "") + "</div>";
-      list.appendChild(li);
-    });
-  } catch (err) {
-    $("toolList").innerHTML = "<li>Gagal memuat tools: " + escapeHtml(err.message) + "</li>";
-  } finally {
-    setBusy([$("loadToolsBtn")], false);
-  }
-}
-
-$("loadToolsBtn").addEventListener("click", loadTools);
-
-$("loadExecutionsBtn").addEventListener("click", async function () {
+$("loadToolsBtn").addEventListener("click", async () => { setBusy([$("loadToolsBtn")], true); await loadToolsData(); renderTools(); setBusy([$("loadToolsBtn")], false); });
+$("loadExecutionsBtn").addEventListener("click", async () => {
   const id = $("execTaskId").value.trim();
   if (!id) { $("execPre").textContent = "Isi Task ID dulu."; return; }
   setBusy([$("loadExecutionsBtn")], true);
-  try {
-    const data = await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/executions");
-    showJson($("execPre"), data);
-  } catch (err) {
-    $("execPre").textContent = "Gagal: " + err.message;
-  } finally {
-    setBusy([$("loadExecutionsBtn")], false);
-  }
+  try { showJson($("execPre"), await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/executions")); }
+  catch (err) { $("execPre").textContent = "Gagal: " + err.message; }
+  finally { setBusy([$("loadExecutionsBtn")], false); }
 });
 
-/* ---------- Keamanan & Keandalan (Fase 4) ---------- */
-async function loadMetrics() {
-  setBusy([$("loadMetricsBtn")], true);
-  try {
-    const data = await call("GET", "/api/metrics");
-    showJson($("secPre"), data);
-  } catch (err) {
-    showError($("secPre"), err);
-  } finally {
-    setBusy([$("loadMetricsBtn")], false);
-  }
-}
-
-async function verifyAudit() {
-  setBusy([$("verifyAuditBtn")], true);
-  try {
-    const data = await call("GET", "/api/audit/verify");
-    showJson($("secPre"), data);
-  } catch (err) {
-    showError($("secPre"), err);
-  } finally {
-    setBusy([$("verifyAuditBtn")], false);
-  }
-}
-
-async function loadSecEvents() {
-  setBusy([$("loadSecEventsBtn")], true);
-  try {
-    const data = await call("GET", "/api/security/events?limit=20");
-    showJson($("secPre"), data);
-  } catch (err) {
-    showError($("secPre"), err);
-  } finally {
-    setBusy([$("loadSecEventsBtn")], false);
-  }
-}
-
-$("loadMetricsBtn").addEventListener("click", loadMetrics);
-$("verifyAuditBtn").addEventListener("click", verifyAudit);
-$("loadSecEventsBtn").addEventListener("click", loadSecEvents);
-
-$("loadApprovalBtn").addEventListener("click", async function () {
+$("loadMetricsBtn").addEventListener("click", async () => { setBusy([$("loadMetricsBtn")], true); await loadMetricsData(); showJson($("secPre"), { ok: true, metrics: state.metrics }); renderMetrics(); setBusy([$("loadMetricsBtn")], false); });
+$("verifyAuditBtn").addEventListener("click", async () => { setBusy([$("verifyAuditBtn")], true); await loadAuditVerifyData(); showJson($("secPre"), state.auditVerify); renderAuditVerify(); setBusy([$("verifyAuditBtn")], false); });
+$("loadSecEventsBtn").addEventListener("click", async () => { setBusy([$("loadSecEventsBtn")], true); await loadSecEventsData(); showJson($("secPre"), { ok: true, events: state.secEvents }); renderSecEvents(); setBusy([$("loadSecEventsBtn")], false); });
+$("loadApprovalBtn").addEventListener("click", async () => {
   const id = $("approvalTaskId").value.trim();
   if (!id) { $("approvalPre").textContent = "Isi Task ID dulu."; return; }
   setBusy([$("loadApprovalBtn")], true);
-  try {
-    const data = await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/approval");
-    showJson($("approvalPre"), data);
-  } catch (err) {
-    showError($("approvalPre"), err);
-  } finally {
-    setBusy([$("loadApprovalBtn")], false);
-  }
+  try { showJson($("approvalPre"), await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/approval")); }
+  catch (err) { showError($("approvalPre"), err); }
+  finally { setBusy([$("loadApprovalBtn")], false); }
 });
-
-$("rejectApprovalBtn").addEventListener("click", async function () {
+$("rejectApprovalBtn").addEventListener("click", async () => {
   const id = $("approvalTaskId").value.trim();
   if (!id) { $("approvalPre").textContent = "Isi Task ID dulu."; return; }
-  if (!window.confirm("Tolak approval untuk task ini?")) return;
+  const ok = await confirmDialog({ title: "Tolak approval untuk task ini?", body: "Task tidak akan dieksekusi sampai ada approval baru.", okLabel: "Ya, tolak" });
+  if (!ok) return;
   setBusy([$("rejectApprovalBtn")], true);
-  try {
-    const data = await call("POST", "/api/tasks/" + encodeURIComponent(id) + "/reject", { rejected_by: "dashboard" });
-    showJson($("approvalPre"), data);
-  } catch (err) {
-    showError($("approvalPre"), err);
-  } finally {
-    setBusy([$("rejectApprovalBtn")], false);
-  }
+  try { showJson($("approvalPre"), await call("POST", "/api/tasks/" + encodeURIComponent(id) + "/reject", { rejected_by: "dashboard" })); await refreshAll(); }
+  catch (err) { showError($("approvalPre"), err); }
+  finally { setBusy([$("rejectApprovalBtn")], false); }
 });
-
-$("loadRecoveryBtn").addEventListener("click", async function () {
+$("loadRecoveryBtn").addEventListener("click", async () => {
   const id = $("approvalTaskId").value.trim();
   if (!id) { $("approvalPre").textContent = "Isi Task ID dulu."; return; }
   setBusy([$("loadRecoveryBtn")], true);
-  try {
-    const data = await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/recovery");
-    showJson($("approvalPre"), data);
-  } catch (err) {
-    showError($("approvalPre"), err);
-  } finally {
-    setBusy([$("loadRecoveryBtn")], false);
+  try { showJson($("approvalPre"), await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/recovery")); }
+  catch (err) { showError($("approvalPre"), err); }
+  finally { setBusy([$("loadRecoveryBtn")], false); }
+});
+
+/* ================= Router / navigation ================= */
+const VIEWS = {
+  overview: { title: "Overview", crumb: "Ringkasan operasi agen" },
+  tasks: { title: "Tasks", crumb: "Daftar task & detail" },
+  security: { title: "Keamanan", crumb: "Kill switch · security events · audit" },
+  audit: { title: "Audit Log", crumb: "Jejak aksi sistem" },
+  operator: { title: "Operator Console", crumb: "Jalankan alur agen manual" },
+};
+function setView(name) {
+  if (!VIEWS[name]) name = "overview";
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  $("viewTitle").textContent = VIEWS[name].title;
+  $("viewCrumb").textContent = VIEWS[name].crumb;
+  document.body.classList.remove("nav-open");
+  $("hamburger").setAttribute("aria-expanded", "false");
+  if (location.hash !== "#/" + name) history.replaceState(null, "", "#/" + name);
+  if (name === "operator") renderTools();
+}
+document.querySelectorAll(".nav-item").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+window.addEventListener("hashchange", () => setView((location.hash || "").replace(/^#\/?/, "") || "overview"));
+$("gotoSecurityBtn").addEventListener("click", () => setView("security"));
+$("gotoAuditBtn").addEventListener("click", () => setView("audit"));
+$("reloadTasksBtn").addEventListener("click", async () => { await loadTasksData(); renderTaskTable(); populatePipelineSelect(); });
+$("reloadAuditBtn").addEventListener("click", async () => { await loadAuditData(); renderAuditTable(); renderActivityTimeline(); });
+$("reloadSecBtn").addEventListener("click", async () => { await loadSecEventsData(); renderSecEvents(); });
+$("verifyAuditBtn2").addEventListener("click", async () => { await loadAuditVerifyData(); renderAuditVerify(); renderSecuritySummary(); });
+$("refreshBtn").addEventListener("click", async () => { setBusy([$("refreshBtn")], true); await refreshAll(); setBusy([$("refreshBtn")], false); });
+$("pipelineTaskSelect").addEventListener("change", (e) => { state.pipelineTaskId = e.target.value; loadPipeline(e.target.value); });
+
+/* Sidebar: collapse (desktop) + drawer (mobile) */
+$("sidebarToggle").addEventListener("click", () => {
+  document.body.classList.toggle("sb-collapsed");
+  $("sidebarToggle").textContent = document.body.classList.contains("sb-collapsed") ? "›" : "‹";
+  $("sidebarToggle").setAttribute("aria-label", document.body.classList.contains("sb-collapsed") ? "Lebarkan sidebar" : "Ciutkan sidebar");
+});
+$("hamburger").addEventListener("click", () => {
+  const open = document.body.classList.toggle("nav-open");
+  $("hamburger").setAttribute("aria-expanded", String(open));
+});
+$("navScrim").addEventListener("click", () => { document.body.classList.remove("nav-open"); $("hamburger").setAttribute("aria-expanded", "false"); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.body.classList.contains("nav-open")) {
+    document.body.classList.remove("nav-open");
+    $("hamburger").setAttribute("aria-expanded", "false");
   }
 });
 
-/* ---------- Auto-refresh ---------- */
-async function refreshTasksAndAudit() {
-  await Promise.all([loadTasks(), loadAudit()]);
-}
-
-/* ---------- Init ---------- */
-loadHealth();
-loadKillSwitch();
-loadTasks();
-loadAudit();
-loadExecMode();
-loadTools();
+/* ================= Init ================= */
+(async function init() {
+  setView((location.hash || "").replace(/^#\/?/, "") || "overview");
+  await loadToolsData();
+  renderTools();
+  await refreshAll();
+  state.loaded = true;
+})();
 </script>
 </body>
 </html>
