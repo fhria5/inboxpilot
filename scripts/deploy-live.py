@@ -37,12 +37,20 @@ with open(os.path.join(ROOT, "dist/worker.mjs"), "rb") as f:
     bundle = f.read()
 print(f"bundle: {len(bundle)} bytes")
 
+MODE = os.environ.get("INBOXPILOT_EXECUTION_MODE", "sandbox")
+
 metadata = {
     "main_module": "worker.mjs",
     "compatibility_date": "2026-11-27",
     "compatibility_flags": ["nodejs_compat"],
-    "bindings": [{"type": "d1", "name": "DB", "database_id": DB_ID}],
-    "vars": {"TIMEZONE": "Asia/Makassar", "EXECUTION_MODE": "sandbox"},
+    # NOTE: the upload API ignores a top-level "vars" key (that is
+    # wrangler.toml syntax). Plain-text vars must be sent as bindings, or
+    # EXECUTION_MODE silently stays unset and the Worker defaults to sandbox.
+    "bindings": [
+        {"type": "d1", "name": "DB", "database_id": DB_ID},
+        {"type": "plain_text", "name": "TIMEZONE", "text": "Asia/Makassar"},
+        {"type": "plain_text", "name": "EXECUTION_MODE", "text": MODE},
+    ],
 }
 boundary = uuid.uuid4().hex
 parts = []
