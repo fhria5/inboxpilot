@@ -246,6 +246,24 @@
     <p class="note">Execute butuh approval dulu (403 bila belum approve). Tanpa token Google, Execute jalan dry-run dan tidak terverifikasi.</p>
   </section>
 
+  <!-- 4b. Execution Engine (Fase 3) -->
+  <section class="card">
+    <h2>Execution Engine (Fase 3)</h2>
+    <p class="desc">Tool registry, mode eksekusi, dan jejak eksekusi per task. Mode sandbox = data terisolasi di D1, bukan akun Google asli.</p>
+    <p>Mode eksekusi: <span id="execModeBadge" class="badge">…</span></p>
+    <div class="row">
+      <button type="button" id="loadToolsBtn">Muat Tool Registry</button>
+    </div>
+    <ul id="toolList" class="list"></ul>
+    <label for="execTaskId">Task ID</label>
+    <input type="text" id="execTaskId" placeholder="ID task dari hasil ingest">
+    <div class="row">
+      <button type="button" id="loadExecutionsBtn">Lihat Eksekusi &amp; Verifikasi</button>
+    </div>
+    <pre id="execPre"></pre>
+    <p class="note">Hanya aksi VERIFIED yang dilaporkan selesai. Execute lewat manager: registry &rarr; validasi &rarr; idempotency &rarr; eksekusi &rarr; verifikasi read-back.</p>
+  </section>
+
   <!-- 5. Tasks -->
   <section class="card">
     <h2>Tasks</h2>
@@ -549,6 +567,7 @@ async function loadTasks() {
       li.addEventListener("click", function () {
         agentTaskId.value = t.id;
         classicTaskId.value = t.id;
+        execTaskId.value = t.id;
       });
       li.style.cursor = "pointer";
       li.title = "Klik untuk memakai Task ID ini";
@@ -598,6 +617,55 @@ async function loadAudit() {
 
 $("loadAuditBtn").addEventListener("click", loadAudit);
 
+/* ---------- Execution Engine (Fase 3) ---------- */
+async function loadExecMode() {
+  try {
+    const data = await call("GET", "/api/execution/mode");
+    $("execModeBadge").textContent = "Mode: " + (data.mode || "?");
+  } catch (err) {
+    $("execModeBadge").textContent = "Mode: ?";
+  }
+}
+
+async function loadTools() {
+  setBusy([$("loadToolsBtn")], true);
+  try {
+    const data = await call("GET", "/api/tools");
+    const list = $("toolList");
+    list.innerHTML = "";
+    ((data && data.tools) || []).forEach(function (t) {
+      const li = document.createElement("li");
+      li.innerHTML =
+        "<b>" + escapeHtml(t.tool_name || "") + "</b> " +
+        '<span class="status-pill">' + escapeHtml(t.permission_level || "") + "</span>" +
+        '<div class="meta">' + escapeHtml(t.description || "") +
+        " &middot; timeout " + escapeHtml(String(t.timeout_ms || "")) + "ms" +
+        " &middot; idempotency: " + escapeHtml(t.idempotency_requirement || "") + "</div>";
+      list.appendChild(li);
+    });
+  } catch (err) {
+    $("toolList").innerHTML = "<li>Gagal memuat tools: " + escapeHtml(err.message) + "</li>";
+  } finally {
+    setBusy([$("loadToolsBtn")], false);
+  }
+}
+
+$("loadToolsBtn").addEventListener("click", loadTools);
+
+$("loadExecutionsBtn").addEventListener("click", async function () {
+  const id = $("execTaskId").value.trim();
+  if (!id) { $("execPre").textContent = "Isi Task ID dulu."; return; }
+  setBusy([$("loadExecutionsBtn")], true);
+  try {
+    const data = await call("GET", "/api/tasks/" + encodeURIComponent(id) + "/executions");
+    showJson($("execPre"), data);
+  } catch (err) {
+    $("execPre").textContent = "Gagal: " + err.message;
+  } finally {
+    setBusy([$("loadExecutionsBtn")], false);
+  }
+});
+
 /* ---------- Auto-refresh ---------- */
 async function refreshTasksAndAudit() {
   await Promise.all([loadTasks(), loadAudit()]);
@@ -608,6 +676,8 @@ loadHealth();
 loadKillSwitch();
 loadTasks();
 loadAudit();
+loadExecMode();
+loadTools();
 </script>
 </body>
 </html>

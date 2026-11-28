@@ -16,7 +16,11 @@ import {
 import { killSwitchOn, scanInjection, setKillSwitch, validateExtraction, validatePlan } from './lib/safety.ts';
 import { extractDeterministic, extractWithGemini } from './lib/gemini.ts';
 import { buildPlan } from './lib/planner.ts';
-import { executePlan, verifyExecution } from './lib/tools.ts';
+import { verifyExecution } from './lib/tools.ts';
+import { listToolDefinitions } from './lib/exec/registry.ts';
+import { getExecutionMode } from './lib/exec/adapters.ts';
+import { executeApprovedPlan } from './lib/exec/manager.ts';
+import { listToolExecutions, listVerifications } from './lib/exec/repository.ts';
 import { classifyEmail } from './lib/agent/classifier.ts';
 import { extractFacts } from './lib/agent/extractor.ts';
 import { boundBody, buildContext } from './lib/agent/context.ts';
@@ -146,17 +150,73 @@ const routes = [
     if (!task) return err('task not found', 404);
     if (task.status !== 'awaiting_approval') return err('approval required before execute', 403);
     if (!task.plan_json) return err('no plan stored', 400);
-    const plan = validatePlan(JSON.parse(task.plan_json));
-    if (!plan) return err('stored plan invalid', 500);
-    const { results, dryRun } = await executePlan(env.DB, plan);
-    await updateTask(env.DB, id, { status: 'executed' });
-    await audit(env.DB, id, 'executed', `dry_run=${dryRun} tools=${results.map((r) => r.tool).join(',')}`);
-    return json({ ok: true, dry_run: dryRun, results });
+    let rawPlan: unknown;
+    try {
+      rawPlan = JSON.parse(task.plan_json);
+    } catch {
+      return err('stored plan corrupt', 500);
+    }
+    // Phase 1 plans carry an actions array; Phase 2 structured plans carry
+    // required_tools only. Both go through the Phase 3 execution manager.
+    let report;
+    if (rawPlan && typeof rawPlan === 'object' && Array.isArray((rawPlan as Record<string, unknown>).actions)) {
+      const plan = validatePlan(rawPlan);
+      if (!plan) return err('stored plan invalid', 500);
+      report = await executeApprovedPlan(env, task, { kind: 'legacy', plan });
+    } else {
+      if (!task.extraction_json) return err('no extraction stored', 400);
+      let extraction: unknown;
+      try {
+        extraction = JSON.parse(task.extraction_json);
+      } catch {
+        return err('stored extraction corrupt', 500);
+      }
+      const ext = extraction as Record<string, unknown>;
+      const structured = rawPlan as { summary?: string; required_tools?: unknown; clarification_needed?: boolean; clarification_questions?: unknown };
+      if (!Array.isArray(structured.required_tools)) return err('stored plan invalid', 500);
+      report = await executeApprovedPlan(env, task, {
+        kind: 'structured',
+        plan: {
+          summary: typeof structured.summary === 'string' ? structured.summary : '',
+          required_tools: structured.required_tools as Array<'calendar.check_conflict' | 'calendar.create_event' | 'gmail.create_draft'>,
+          clarification_needed: structured.clarification_needed === true,
+          clarification_questions: Array.isArray(structured.clarification_questions) ? (structured.clarification_questions as string[]) : [],
+        },
+        extraction: {
+          date: (ext.date as string | null) ?? null,
+          time: (ext.time as string | null) ?? null,
+          duration_minutes: (ext.duration_minutes as number | null) ?? null,
+          summary: typeof ext.summary === 'string' ? ext.summary : task.subject,
+        },
+      });
+    }
+    return json({
+      ok: true,
+      dry_run: report.dry_run,
+      overall: report.overall,
+      verified: report.verified,
+      mode: report.mode,
+      results: report.steps,
+    });
   }),
 
   route('POST', '/api/tasks/:id/verify', async (req, env, { id }) => {
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
+    // Phase 3 verification records are authoritative when present.
+    const verifications = await listVerifications(env.DB, id);
+    if (verifications.length > 0) {
+      const statuses = verifications.map((v) => v.status);
+      if (statuses.every((s) => s === 'VERIFIED')) {
+        await updateTask(env.DB, id, { status: 'verified' });
+        await audit(env.DB, id, 'verified', `verified=true records=${verifications.length}`);
+        return json({ ok: true, verified: true, status: 'verified', checked: verifications.map((v) => `${v.resource_type}:${v.resource_id}`), note: 'All side effects independently verified.' });
+      }
+      if (statuses.some((s) => s === 'FAILED')) {
+        return json({ ok: true, verified: false, status: 'failed', checked: verifications.map((v) => `${v.resource_type}:${v.status}`), note: 'At least one side effect failed verification.' });
+      }
+      return json({ ok: true, verified: false, status: 'not_verified', checked: verifications.map((v) => `${v.resource_type}:${v.status}`), note: 'Some side effects could not be read back — not verified as completed.' });
+    }
     const entries = await listAudit(env.DB, 100);
     const execEntries = (entries as Array<{ task_id: string; action: string; detail: string }>).filter(
       (e) => e.task_id === id && e.action === 'executed',
@@ -175,6 +235,22 @@ const routes = [
     await updateTask(env.DB, id, { status: 'verified' });
     await audit(env.DB, id, 'verified', 'verified=true');
     return json({ ok: true, verified: true, status: 'verified', checked: ['executed'], note: 'All side effects verified.' });
+  }),
+
+  route('GET', '/api/tools', async () => {
+    return json({ ok: true, tools: listToolDefinitions() });
+  }),
+
+  route('GET', '/api/execution/mode', async (req, env) => {
+    return json({ ok: true, mode: getExecutionMode(env) });
+  }),
+
+  route('GET', '/api/tasks/:id/executions', async (req, env, { id }) => {
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    const executions = await listToolExecutions(env.DB, id);
+    const verifications = await listVerifications(env.DB, id);
+    return json({ ok: true, task_id: id, executions, verifications });
   }),
 
   route('GET', '/api/tasks/:id', async (req, env, { id }) => {

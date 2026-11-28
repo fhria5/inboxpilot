@@ -42,7 +42,7 @@ metadata = {
     "compatibility_date": "2026-11-27",
     "compatibility_flags": ["nodejs_compat"],
     "bindings": [{"type": "d1", "name": "DB", "database_id": DB_ID}],
-    "vars": {"TIMEZONE": "Asia/Makassar"},
+    "vars": {"TIMEZONE": "Asia/Makassar", "EXECUTION_MODE": "sandbox"},
 }
 boundary = uuid.uuid4().hex
 parts = []

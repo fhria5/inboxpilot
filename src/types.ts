@@ -28,6 +28,7 @@ export interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
   TIMEZONE?: string;
+  EXECUTION_MODE?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   GOOGLE_CLIENT_ID?: string;

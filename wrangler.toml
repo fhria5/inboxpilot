@@ -5,6 +5,7 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 TIMEZONE = "Asia/Makassar"
+EXECUTION_MODE = "sandbox"
 
 [[d1_databases]]
 binding = "DB"
