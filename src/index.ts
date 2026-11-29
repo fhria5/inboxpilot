@@ -55,8 +55,28 @@ import {
   INGEST_MAX_BODY_BYTES,
   clientIp,
   ingestRateLimiter,
+  oauthRateLimiter,
   readJsonLimited,
 } from './lib/security/ratelimit.ts';
+import {
+  OAUTH_PURPOSE,
+  OAUTH_SCOPES,
+  OAUTH_STATE_COOKIE,
+  OAUTH_STATE_TTL_SECONDS,
+  OAUTH_VERIFIER_COOKIE,
+  allowedOAuthOrigin,
+  cleanupExpiredOAuthStates,
+  clearOAuthCookie,
+  consumeOAuthState,
+  createOAuthState,
+  getGoogleConnectionStatus,
+  oauthCookie,
+  parseCookies,
+  pkceChallenge,
+  randomBase64Url,
+  sha256Hex,
+  statesMatch,
+} from './lib/security/oauth.ts';
 
 type Handler = (req: Request, env: Env, params: Record<string, string>) => Promise<Response>;
 
@@ -98,6 +118,26 @@ async function adminGate(
     return { res: err(admin.error ?? 'admin token required', admin.status ?? 401) };
   }
   return { mode: admin.mode };
+}
+
+/** Attach both OAuth cookie-clearing headers to a response. Every
+ *  callback outcome clears state + verifier, success or failure —
+ *  except the pre-validation config error, where the flow is preserved
+ *  so the operator can retry the same callback after fixing config. */
+function clearOAuthCookies(res: Response): Response {
+  res.headers.append('Set-Cookie', clearOAuthCookie(OAUTH_STATE_COOKIE));
+  res.headers.append('Set-Cookie', clearOAuthCookie(OAUTH_VERIFIER_COOKIE));
+  return res;
+}
+
+/** Redirect the browser back to the dashboard after an OAuth callback
+ *  outcome, with both cookies cleared. `params` is a fixed allowlist
+ *  string built by the caller (never reflected user input). Built with
+ *  `new Response` (not Response.redirect) because redirect responses
+ *  have immutable headers and the cookies must be appended. */
+function oauthRedirect(origin: string, params: string): Response {
+  const res = new Response(null, { status: 302, headers: { Location: `${origin}/?${params}` } });
+  return clearOAuthCookies(res);
 }
 
 /** Tool names declared by a stored plan (structured required_tools or
@@ -582,29 +622,115 @@ const routes = [
     });
   }),
 
+  // Phase 6.0 — hardened OAuth start (B1 fix). Admin-gated: the
+  // dashboard uses fetch-then-navigate with the admin token, because a
+  // plain browser navigation cannot carry a Bearer token. Rate-limited,
+  // pinned redirect origin, CSPRNG state + PKCE challenge, HttpOnly
+  // __Host- cookies, bounded cleanup of expired state rows.
   route('GET', '/api/oauth/google/start', async (req, env) => {
+    const gate = await adminGate(req, env, 'oauth:start');
+    if ('res' in gate) return gate.res;
+    const limit = oauthRateLimiter.check(clientIp(req));
+    if (!limit.allowed) {
+      return new Response(JSON.stringify({ ok: false, error: 'rate limited' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': String(limit.retryAfterSeconds) },
+      });
+    }
     const clientId = env.GOOGLE_CLIENT_ID;
     if (!clientId) return err('Google OAuth client not configured', 400);
     const url = new URL(req.url);
+    if (!allowedOAuthOrigin(url.origin, env.OAUTH_ALLOWED_ORIGINS)) {
+      return err('redirect origin not allowed', 400);
+    }
+    await cleanupExpiredOAuthStates(env.DB);
+    const { state } = await createOAuthState(env.DB);
+    const verifier = randomBase64Url(32);
+    const challenge = await pkceChallenge(verifier);
     const redirectUri = `${url.origin}/api/oauth/google/callback`;
     const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     auth.searchParams.set('client_id', clientId);
     auth.searchParams.set('redirect_uri', redirectUri);
     auth.searchParams.set('response_type', 'code');
-    auth.searchParams.set('scope', 'https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.events');
+    auth.searchParams.set('scope', OAUTH_SCOPES.join(' '));
     auth.searchParams.set('access_type', 'offline');
     auth.searchParams.set('prompt', 'consent');
-    return Response.redirect(auth.toString(), 302);
+    auth.searchParams.set('state', state);
+    auth.searchParams.set('code_challenge', challenge);
+    auth.searchParams.set('code_challenge_method', 'S256');
+    // `new Response`, not Response.redirect: redirect responses have
+    // immutable headers and the two Set-Cookie headers must be appended.
+    const res = new Response(null, { status: 302, headers: { Location: auth.toString() } });
+    res.headers.append('Set-Cookie', oauthCookie(OAUTH_STATE_COOKIE, state, OAUTH_STATE_TTL_SECONDS));
+    res.headers.append('Set-Cookie', oauthCookie(OAUTH_VERIFIER_COOKIE, verifier, OAUTH_STATE_TTL_SECONDS));
+    await audit(env.DB, null, 'oauth_state_created', 'OAuth state issued');
+    return res;
   }),
 
+  // Phase 6.0 — hardened OAuth callback (B1 fix). Validate BEFORE any
+  // token exchange; fail closed at every step; clear both cookies on
+  // every outcome (except the pre-validation config error, which keeps
+  // the flow retryable). Never log the code, state, verifier or token.
   route('GET', '/api/oauth/google/callback', async (req, env) => {
     const url = new URL(req.url);
-    const code = url.searchParams.get('code');
-    if (!code) return err('missing code', 400);
-    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
-      return err('Google OAuth client not configured', 400);
+    const origin = url.origin;
+    if (!allowedOAuthOrigin(origin, env.OAUTH_ALLOWED_ORIGINS)) {
+      return err('redirect origin not allowed', 400);
     }
-    const redirectUri = `${url.origin}/api/oauth/google/callback`;
+    const limit = oauthRateLimiter.check(clientIp(req));
+    if (!limit.allowed) {
+      return oauthRedirect(origin, 'oauth=error&reason=rate_limited');
+    }
+    const code = url.searchParams.get('code');
+    const googleError = url.searchParams.get('error');
+    if (googleError) {
+      await audit(env.DB, null, 'oauth_callback_denied', 'Google denied the authorization');
+      return oauthRedirect(origin, 'oauth=denied');
+    }
+    if (!code) {
+      await audit(env.DB, null, 'oauth_callback_denied', 'Callback without a code');
+      return oauthRedirect(origin, 'oauth=error&reason=missing_code');
+    }
+    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+      // Pre-validation: do NOT consume the state or clear the cookies,
+      // so the operator can retry this same callback after fixing config.
+      return Response.redirect(`${origin}/?oauth=error&reason=config`, 302);
+    }
+    const stateParam = url.searchParams.get('state');
+    if (!stateParam) {
+      await audit(env.DB, null, 'oauth_state_rejected', 'Callback without a state parameter');
+      return oauthRedirect(origin, 'oauth=error&reason=missing_state');
+    }
+    const cookies = parseCookies(req.headers.get('Cookie'));
+    const cookieState = cookies[OAUTH_STATE_COOKIE];
+    if (!cookieState) {
+      await audit(env.DB, null, 'oauth_state_rejected', 'Callback without a state cookie');
+      return oauthRedirect(origin, 'oauth=error&reason=missing_state');
+    }
+    if (!statesMatch(stateParam, cookieState)) {
+      await audit(env.DB, null, 'oauth_state_rejected', 'State parameter does not match the state cookie');
+      return oauthRedirect(origin, 'oauth=error&reason=state_mismatch');
+    }
+    const stateHash = await sha256Hex(stateParam);
+    const consume = await consumeOAuthState(env.DB, stateHash);
+    if (!consume.consumed) {
+      if (consume.reason === 'expired') {
+        await audit(env.DB, null, 'oauth_state_expired', 'OAuth state expired');
+        return oauthRedirect(origin, 'oauth=error&reason=expired');
+      }
+      if (consume.reason === 'replayed') {
+        await audit(env.DB, null, 'oauth_state_replayed', 'OAuth state already consumed');
+        return oauthRedirect(origin, 'oauth=error&reason=replayed');
+      }
+      await audit(env.DB, null, 'oauth_state_rejected', 'Unknown OAuth state');
+      return oauthRedirect(origin, 'oauth=error&reason=unknown_state');
+    }
+    const verifier = cookies[OAUTH_VERIFIER_COOKIE];
+    if (!verifier) {
+      await audit(env.DB, null, 'oauth_state_rejected', 'Callback without a PKCE verifier cookie');
+      return oauthRedirect(origin, 'oauth=error&reason=missing_verifier');
+    }
+    const redirectUri = `${origin}/api/oauth/google/callback`;
     const res = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -613,20 +739,54 @@ const routes = [
         client_id: env.GOOGLE_CLIENT_ID,
         client_secret: env.GOOGLE_CLIENT_SECRET,
         redirect_uri: redirectUri,
+        code_verifier: verifier,
         grant_type: 'authorization_code',
       }),
     });
-    if (!res.ok) return err('token exchange failed', 502);
-    const data = (await res.json()) as { refresh_token?: string };
-    if (data.refresh_token) {
+    if (!res.ok) {
+      await audit(env.DB, null, 'oauth_token_exchange_failed', `Token exchange failed (HTTP ${res.status})`);
+      return oauthRedirect(origin, 'oauth=error&reason=exchange_failed');
+    }
+    const data = (await res.json()) as { refresh_token?: unknown; scope?: unknown };
+    if (typeof data.scope === 'string') {
+      const granted = new Set(data.scope.split(' ').filter(Boolean));
+      const missingScope = OAUTH_SCOPES.find((s) => !granted.has(s));
+      if (missingScope) {
+        await audit(env.DB, null, 'oauth_token_exchange_failed', 'Google granted fewer scopes than requested');
+        return oauthRedirect(origin, 'oauth=error&reason=scope_mismatch');
+      }
+    }
+    if (typeof data.refresh_token === 'string' && data.refresh_token.length > 0) {
+      // Refresh-token preservation: only overwrite when Google actually
+      // returned a new one. An absent refresh token leaves the stored
+      // token untouched (the old code already behaved this way).
       await env.DB.prepare(
         "INSERT INTO settings (key, value) VALUES ('google_refresh_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       )
         .bind(data.refresh_token)
         .run();
-      await audit(env.DB, null, 'oauth_connected', 'Google refresh token stored');
+      await audit(env.DB, null, 'oauth_token_updated', 'Google refresh token stored');
+      await audit(env.DB, null, 'oauth_connection_verified', 'Google connection verified');
+    } else {
+      await audit(env.DB, null, 'oauth_connection_verified', 'Google connection verified, existing refresh token preserved');
     }
-    return Response.redirect(`${url.origin}/?oauth=ok`, 302);
+    return oauthRedirect(origin, 'oauth=ok');
+  }),
+
+  // Phase 6.0 — OAuth connection status (new endpoint; none existed
+  // before). Admin-gated. Reports existence only — never the token.
+  route('GET', '/api/oauth/google/status', async (req, env) => {
+    const gate = await adminGate(req, env, 'oauth:status');
+    if ('res' in gate) return gate.res;
+    const { connected } = await getGoogleConnectionStatus(env.DB);
+    return json({
+      ok: true,
+      connected,
+      provider: 'google',
+      scopes: OAUTH_SCOPES,
+      status: connected ? 'connected' : 'not_connected',
+      admin_auth: 'token',
+    });
   }),
 
   route('POST', '/api/tasks/:id/agent-run', async (req, env, { id }) => {

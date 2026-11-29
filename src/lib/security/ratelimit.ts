@@ -49,6 +49,14 @@ export function createRateLimiter(maxRequests: number, windowMs: number) {
 
 export const ingestRateLimiter = createRateLimiter(INGEST_RATE_LIMIT_MAX, INGEST_RATE_LIMIT_WINDOW_MS);
 
+// Phase 6.0: OAuth start/callback rate limit (10/min per IP). Same
+// per-isolate approximation as ingest — enough to stop a single client
+// from flooding start (D1 state-row spam) or callback (audit writes).
+// A human completes at most one flow per minute, so 10 is generous.
+export const OAUTH_RATE_LIMIT_MAX = 10;
+export const OAUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+export const oauthRateLimiter = createRateLimiter(OAUTH_RATE_LIMIT_MAX, OAUTH_RATE_LIMIT_WINDOW_MS);
+
 export type LimitedJson =
   | { ok: true; body: Record<string, unknown> }
   | { ok: false; reason: 'too_large' | 'invalid_json' };

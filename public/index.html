@@ -669,6 +669,23 @@ dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
         <div class="card">
           <div class="card-head">
             <div>
+              <h2>Koneksi Google</h2>
+              <p class="desc">Gmail &amp; Calendar untuk mode live. Menghubungkan akun memakai OAuth dengan state sekali pakai — token tidak pernah tampil di sini.</p>
+            </div>
+            <span class="badge grey" id="googleConnBadge">…</span>
+          </div>
+          <div id="googleConnPanel"><div class="state-block"><div class="state-ico" aria-hidden="true">◌</div><h3>Memuat status Google…</h3></div></div>
+          <div class="row" style="margin-top:12px">
+            <button type="button" class="btn primary" id="googleConnectBtn">Hubungkan / Perbarui Google</button>
+            <button type="button" class="btn sm" id="googleStatusBtn">Muat Ulang Status</button>
+          </div>
+          <div id="googleConnMsg" style="margin-top:12px"></div>
+          <p class="hint">Tombol ini meminta URL otorisasi dengan token admin, lalu membuka Google. Setelah kembali, status di atas berubah menjadi Terhubung.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
               <h2>Security Events</h2>
               <p class="desc">Kejadian keamanan terbaru — injeksi, penolakan policy, dan admin tanpa token.</p>
             </div>
@@ -844,7 +861,7 @@ dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
 /* ================= Helpers ================= */
 const $ = (id) => document.getElementById(id);
 const state = {
-  health: null, mode: null, killSwitch: null, metrics: null,
+  health: null, mode: null, killSwitch: null, googleConn: null, metrics: null,
   tasks: [], audit: [], secEvents: [], auditVerify: null, tools: null,
   pipelineTaskId: null, loaded: false, loadError: null,
   unauthorized: false, authFailedWithToken: false,
@@ -1418,6 +1435,92 @@ function renderKillSwitchPanel() {
   });
 }
 
+/* ================= Phase 6.0: Google Connection ================= */
+function renderGoogleConn() {
+  const el = $("googleConnPanel");
+  const badge = $("googleConnBadge");
+  if (!el) return;
+  const g = state.googleConn;
+  if (!g || g.error) {
+    el.innerHTML = '<div class="callout amber"><b>Status Google tidak dapat dimuat.</b> Isi Token admin di header, lalu muat ulang status.</div>';
+    if (badge) { badge.textContent = "Tidak diketahui"; badge.className = "badge amber"; }
+    return;
+  }
+  if (g.connected) {
+    el.innerHTML = '<div class="callout green"><b>Google terhubung.</b> Gmail &amp; Calendar siap untuk mode live. Izin: ' + escapeHtml((g.scopes || []).join(", ")) + '.</div>';
+    if (badge) { badge.textContent = "Terhubung"; badge.className = "badge green"; }
+  } else {
+    el.innerHTML = '<div class="callout grey"><b>Belum ada akun Google terhubung.</b> Mode live memakai draft lokal sampai akun dihubungkan.</div>';
+    if (badge) { badge.textContent = "Belum terhubung"; badge.className = "badge grey"; }
+  }
+}
+
+$("googleStatusBtn").addEventListener("click", async () => {
+  setBusy([$("googleStatusBtn")], true);
+  try { await loadGoogleConn(); } finally { setBusy([$("googleStatusBtn")], false); }
+});
+
+/* Phase 6.0: start memakai fetch-then-navigate — navigasi browser biasa
+ * tidak bisa membawa Bearer token, jadi tombol ini meminta URL otorisasi
+ * dengan token admin (redirect manual), lalu membuka Google. */
+$("googleConnectBtn").addEventListener("click", async () => {
+  const btn = $("googleConnectBtn");
+  setBusy([btn], true);
+  try {
+    const token = ($("adminToken") || {}).value;
+    const res = await fetch("/api/oauth/google/start", {
+      method: "GET",
+      headers: token ? { "Authorization": "Bearer " + token } : {},
+      redirect: "manual",
+    });
+    const loc = res.headers.get("Location");
+    if (res.status === 302 && loc) { window.location = loc; return; }
+    let msg = "Tidak bisa memulai OAuth (HTTP " + res.status + ").";
+    try { const d = await res.json(); if (d && d.error) msg = "Tidak bisa memulai OAuth: " + d.error + "."; } catch (e) {}
+    if (res.status === 401) msg += " Isi Token admin di header dulu.";
+    if (res.status === 429) msg += " Terlalu banyak percobaan — tunggu sebentar.";
+    $("googleConnMsg").innerHTML = '<div class="callout red">' + escapeHtml(msg) + "</div>";
+  } catch (e) {
+    $("googleConnMsg").innerHTML = '<div class="callout red">' + escapeHtml("Gagal memulai OAuth: " + (e && e.message ? e.message : e)) + "</div>";
+  } finally { setBusy([btn], false); }
+});
+
+/* Phase 6.0: hasil kembali dari Google (?oauth=ok / denied / error).
+ * Pesan memakai daftar alasan tetap — tidak pernah memantulkan input
+ * mentah dari URL ke halaman. Setelah tampil, parameter dibersihkan. */
+function handleOAuthReturn() {
+  const params = new URLSearchParams(location.search);
+  const oauth = params.get("oauth");
+  if (!oauth) return;
+  const box = $("googleConnMsg");
+  const reasonText = {
+    missing_state: "Tautan otorisasi tidak membawa state. Mulai lagi dari tombol Hubungkan.",
+    state_mismatch: "State otorisasi tidak cocok dengan browser ini. Mulai lagi dari tombol Hubungkan.",
+    expired: "Tautan otorisasi sudah kedaluwarsa (10 menit). Mulai lagi dari tombol Hubungkan.",
+    replayed: "Tautan ini sudah dipakai. Mulai lagi dari tombol Hubungkan.",
+    unknown_state: "State otorisasi tidak dikenal. Mulai lagi dari tombol Hubungkan.",
+    missing_verifier: "Verifikasi PKCE hilang. Mulai lagi dari tombol Hubungkan.",
+    missing_code: "Google tidak mengembalikan kode otorisasi. Coba lagi.",
+    exchange_failed: "Google menolak pertukaran token. Coba lagi.",
+    scope_mismatch: "Google memberikan izin lebih sedikit dari yang diminta. Coba lagi dan setujui semua izin.",
+    config: "Klien Google belum disetel di Worker (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+    rate_limited: "Terlalu banyak percobaan — tunggu sebentar lalu coba lagi.",
+  };
+  let cls = "red";
+  let text = "Koneksi Google gagal. Coba lagi dari tombol Hubungkan di bawah.";
+  if (oauth === "ok") {
+    cls = "green";
+    text = "Google terhubung. Koneksi OAuth berhasil — Gmail & Calendar siap untuk mode live.";
+  } else if (oauth === "denied") {
+    text = "Otorisasi Google ditolak. Tidak ada yang berubah — coba lagi bila ingin menghubungkan akun.";
+  } else if (oauth === "error") {
+    text = reasonText[params.get("reason")] || text;
+  }
+  if (box) box.innerHTML = '<div class="callout ' + cls + '">' + escapeHtml(text) + "</div>";
+  setView("security");
+  history.replaceState(null, "", location.pathname + location.hash);
+}
+
 /* ================= Component 8: SecurityEventCard ================= */
 function renderSecEvents() {
   const el = $("secEventList");
@@ -1577,6 +1680,12 @@ async function loadKillSwitch() {
   catch (e) { state.killSwitch = null; }
   renderSystemStatus();
 }
+/* Phase 6.0: Google connection status (endpoint baru, bukan tebakan). */
+async function loadGoogleConn() {
+  try { state.googleConn = await call("GET", "/api/oauth/google/status"); }
+  catch (e) { state.googleConn = null; }
+  renderGoogleConn();
+}
 async function loadMode() {
   try { const d = await call("GET", "/api/execution/mode"); state.mode = d.mode || "?"; $("execModeBadge").textContent = "Mode: " + state.mode; }
   catch (e) { state.mode = "?"; }
@@ -1619,9 +1728,9 @@ function populatePipelineSelect() {
 }
 
 async function refreshAll() {
-  await Promise.all([loadHealth(), loadKillSwitch(), loadMode(), loadMetricsData(), loadTasksData(), loadAuditData(), loadSecEventsData(), loadAuditVerifyData()]);
+  await Promise.all([loadHealth(), loadKillSwitch(), loadGoogleConn(), loadMode(), loadMetricsData(), loadTasksData(), loadAuditData(), loadSecEventsData(), loadAuditVerifyData()]);
   renderMetrics(); renderReliabilityChart(); renderActivityTimeline(); renderSecuritySummary();
-  renderTaskTable(); renderAuditTable(); renderKillSwitchPanel(); renderSecEvents(); renderAuditVerify();
+  renderTaskTable(); renderAuditTable(); renderKillSwitchPanel(); renderGoogleConn(); renderSecEvents(); renderAuditVerify();
   populatePipelineSelect();
   if (state.pipelineTaskId) await loadPipeline(state.pipelineTaskId);
   renderAuthBanner();
@@ -1827,6 +1936,7 @@ document.addEventListener("keydown", (e) => {
   renderTools();
   await refreshAll();
   renderAuthBanner();
+  handleOAuthReturn();
   state.loaded = true;
 })();
 

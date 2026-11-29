@@ -1,4 +1,4 @@
-# InboxPilot — Security Model (Phase 5.2–5.3)
+# InboxPilot — Security Model (Phase 5.2–6.0)
 
 Single operator credential (`ADMIN_TOKEN`, a Cloudflare Worker secret).
 There is no lesser-privileged authenticated role, no user database, and
@@ -12,7 +12,9 @@ no session cookie. The dashboard token lives in browser memory only
 | Public health status (`GET /api/health`) | Public, minimal only: `ok`, `service`, `time`, `mode`, `admin_configured` |
 | Dashboard shell (`GET /`, `/index.html`) | Public (HTML only — all data loads are gated) |
 | Ingest email (`POST /api/ingest`) | Public intake: rate-limited (30/min/IP), 64 KB body cap, account kill switch checked |
-| OAuth start / callback (`GET /api/oauth/google/*`) | Public (OAuth flow; the callback exchanges a one-time Google code server-side) |
+| OAuth start (`GET /api/oauth/google/start`) | Operator token (Phase 6.0: dashboard fetch-then-navigate; a plain browser navigation cannot carry a Bearer token) |
+| OAuth callback (`GET /api/oauth/google/callback`) | Public redirect from Google, state-validated (Phase 6.0: state + cookie + PKCE + atomic single-use, fail closed) |
+| OAuth status (`GET /api/oauth/google/status`) | Operator token (reports existence only, never the token) |
 | Read tasks (`GET /api/tasks`, `/api/tasks/:id`) | Operator token |
 | Read executions / transitions (`GET …/executions`, `…/transitions`) | Operator token |
 | Read approval / recovery (`GET …/approval`, `…/recovery`) | Operator token |
@@ -80,23 +82,35 @@ persisted in D1 (`security_events`) and preserved across deploys.
   manager.
 - Ingest stays public by design (it is the product's intake channel)
   and stays rate-limited.
-- The OAuth callback has no `state` parameter (reviewed in Phase 5.3,
-  `docs/SECURITY-REVIEW-5.3-B1.md`: login CSRF / account-binding CSRF,
-  CWE-352, Medium — the callback accepts any valid Google `code` with no
-  state value, cookie binding, expiry or one-time check, so a crafted
-  callback link clicked by the operator could swap the stored Google
-  refresh token for the attacker's account). The minimal patch (state +
-  HttpOnly cookie double-submit + single-use D1 record, 4 tests) is
-  specified but deliberately NOT applied before the freeze: it touches
-  the only path that writes `google_refresh_token`, and breaking
-  re-consent with no time to re-verify the live E2E flow would be worse
-  than the gap. Mitigations in force: operator rule — never open an
-  `/api/oauth/google/callback` link sent by anyone, only start the flow
-  yourself at `/api/oauth/google/start`; detection — every token
-  overwrite writes an `oauth_connected` audit event, so an event the
-  operator did not just trigger means the token was replaced (re-run the
-  flow to restore it). Post-freeze (Phase 5.4): implement the patch +
-  tests, then re-run the live E2E.
+- The OAuth callback `state` gap (B1) is patched in code in Phase 6.0
+  — see "What Phase 6.0 changed" below. The deployed Worker (v29)
+  still runs the old callback until a Phase 6.0 deploy, so the operator
+  mitigations (never open a callback link from anyone; token-overwrite
+  detection via the audit event) stay in force for the deployed Worker.
+
+## What Phase 6.0 changed (29 Nov 2026 — code only, NOT deployed)
+
+- **OAuth `state` (B1, patched in code).** `GET /api/oauth/google/start`
+  is now admin-gated (dashboard Connect button uses fetch-then-navigate
+  with the admin token), rate-limited (10/min/IP), and issues a 256-bit
+  CSPRNG state + PKCE S256 challenge, stored as a SHA-256 hash in a new
+  D1 table `oauth_states` (migration `0005_oauth_state_security.sql`,
+  additive only) with a 10-minute expiry. The callback validates state
+  param vs `__Host-` HttpOnly cookie (constant-time), purpose, expiry,
+  then atomically consumes the state (conditional UPDATE, changes === 1)
+  BEFORE any token exchange; PKCE verifier from its own `__Host-`
+  cookie is required; the redirect origin is pinned to an allowlist
+  (production + localhost, extendable via `OAUTH_ALLOWED_ORIGINS`);
+  both cookies are cleared on every outcome. New `GET
+  /api/oauth/google/status` endpoint (admin-gated, existence only).
+  Refresh-token preservation is kept (upsert only when Google returns
+  one). No new scopes, no polling, no token-logging (audit events carry
+  only failure kinds). 30 new tests (33–62 in `test/security.test.mjs`);
+  full suite 142/142, tsc clean. Full record:
+  `docs/OAUTH-HARDENING-6.0.md`, `PHASE_6_0_REPORT.md`.
+  **Deployment is a separate explicit authorization after the
+  submission** — production still runs v29 (B1 open there) until then.
+  After deploy: re-run the live E2E to prove the Google connection.
 
 ## What Phase 5.3 changed (29 Nov 2026)
 
@@ -112,7 +126,8 @@ persisted in D1 (`security_events`) and preserved across deploys.
   is never sampled; the operator cannot be locked out; IPs are never
   persisted. Tests 27–32 in `test/security.test.mjs`. Full review:
   `docs/SECURITY-REVIEW-5.3-B2.md`.
-- **OAuth `state` (B1, documented, not patched)** — see the bullet above.
+- **OAuth `state` (B1, documented, not patched)** — patched in code in
+  Phase 6.0, see the section above. Deployment pending.
 - **Known follow-up (not in this patch):** `collectMetrics` full-scans
   `security_events` (`SELECT id FROM security_events`, no LIMIT) on every
   `GET /api/metrics`. The B2 patch bounds the table's growth, which

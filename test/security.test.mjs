@@ -40,6 +40,7 @@ class FakeD1 {
       kill_switch_state: [],
       recovery_records: [],
       agent_health: [],
+      oauth_states: [],
       sandbox_emails: [
         { id: 'sample-email-1', subject: 'Meeting: Design review', sender: 'lia@example.com', body: 'Hi, can we meet tomorrow 10:00-11:00 to review the new design?', received_at: '2026-11-28T02:00:00.000Z' },
         { id: 'sample-email-2', subject: 'Report deadline Friday', sender: 'boss@example.com', body: 'Please submit the final report by Friday 5pm.', received_at: '2026-11-28T02:00:00.000Z' },
@@ -51,17 +52,30 @@ class FakeD1 {
     const m = sql.match(/FROM\s+(\w+)/i) || sql.match(/INTO\s+(\w+)/i) || sql.match(/UPDATE\s+(\w+)/i);
     return m ? m[1] : null;
   }
-  _where(sql, params) {
+  // Phase 6.0: supports =, !=, >, <, >=, <= and IS [NOT] NULL. startIdx
+  // skips leading params (e.g. UPDATE SET params precede WHERE params).
+  _where(sql, params, startIdx = 0) {
     const m = sql.match(/WHERE\s+(.+?)(?:\s+ORDER BY|\s+LIMIT|$)/is);
     if (!m) return () => true;
     const clauses = m[1].split(/\s+AND\s+/i);
-    let pi = 0;
+    let pi = startIdx;
     const preds = clauses.map((c) => {
-      const mm = c.trim().match(/(\w+)\s*(=|!=)\s*\?/);
+      const t = c.trim();
+      const mn = t.match(/(\w+)\s+IS\s+(NOT\s+)?NULL/i);
+      if (mn) {
+        const [, col, not] = mn;
+        return (row) => (not ? row[col] !== null && row[col] !== undefined : row[col] === null || row[col] === undefined);
+      }
+      const mm = t.match(/(\w+)\s*(!=|>=|<=|=|>|<)\s*\?/);
       if (!mm) return () => true;
       const [, col, op] = mm;
       const val = params[pi++];
-      return (row) => (op === '=' ? row[col] === val : row[col] !== val);
+      if (op === '=') return (row) => row[col] === val;
+      if (op === '!=') return (row) => row[col] !== val;
+      if (op === '>') return (row) => row[col] > val;
+      if (op === '<') return (row) => row[col] < val;
+      if (op === '>=') return (row) => row[col] >= val;
+      return (row) => row[col] <= val;
     });
     return (row) => preds.every((p) => p(row));
   }
@@ -123,11 +137,13 @@ class FakeD1 {
           if (up) {
             const [, table, setPart, wherePart] = up;
             const setCols = [...setPart.matchAll(/(\w+)\s*=\s*\?/g)].map((m) => m[1]);
-            const wm = wherePart.trim().match(/(\w+)\s*=\s*\?/);
-            const whereVal = p[setCols.length];
+            // Phase 6.0: evaluate ALL WHERE clauses (multi-clause atomic
+            // consume: state_hash = ? AND consumed_at IS NULL AND
+            // expires_at > ?). WHERE params follow SET params.
+            const pred = db._where(`WHERE ${wherePart}`, p, setCols.length);
             let changes = 0;
             for (const row of db.tables[table] ?? []) {
-              if (wm && row[wm[1]] === whereVal) {
+              if (pred(row)) {
                 setCols.forEach((c, i) => { row[c] = p[i]; });
                 changes++;
               }
@@ -137,22 +153,32 @@ class FakeD1 {
           const del = sql.match(/^\s*DELETE\s+FROM\s+(\w+)\s+WHERE\s+(.+)$/is);
           if (del) {
             const [, table, wherePart] = del;
-            const wm = wherePart.trim().match(/(\w+)\s*=\s*\?/);
+            const pred = db._where(`WHERE ${wherePart}`, p, 0);
             const before = (db.tables[table] ?? []).length;
-            if (wm) db.tables[table] = (db.tables[table] ?? []).filter((r) => r[wm[1]] !== p[0]);
+            db.tables[table] = (db.tables[table] ?? []).filter((r) => !pred(r));
             return { meta: { changes: before - (db.tables[table] ?? []).length } };
           }
           const ins = sql.match(/INSERT INTO\s+(\w+)\s*\(([^)]+)\)/i);
           if (ins) {
             const [, table, colsRaw] = ins;
             const cols = colsRaw.split(',').map((c) => c.trim());
+            // Phase 6.0: honour literal NULL in VALUES (e.g. oauth_states
+            // consumed_at). '?' positions consume params in order; a NULL
+            // literal stores null and consumes no param.
+            const valsRaw = sql.match(/VALUES\s*\(([^)]+)\)/i);
+            const vals = valsRaw ? valsRaw[1].split(',').map((v) => v.trim()) : [];
             const row = {};
-            cols.forEach((c, i) => { row[c] = p[i]; });
+            const paramIdx = [];
+            let pi = 0;
+            cols.forEach((c, i) => {
+              if (vals[i] && vals[i].toUpperCase() === 'NULL') { row[c] = null; paramIdx[i] = -1; }
+              else { row[c] = p[pi]; paramIdx[i] = pi; pi++; }
+            });
             const conflict = sql.match(/ON CONFLICT\((\w+)\) DO NOTHING/i);
             if (conflict) {
               const col = conflict[1];
               const idx = cols.indexOf(col);
-              const exists = (db.tables[table] ?? []).some((r) => r[col] === p[idx]);
+              const exists = (db.tables[table] ?? []).some((r) => r[col] === p[paramIdx[idx]]);
               if (exists) return { meta: { changes: 0 } };
             }
             if (AUTO_ID.has(table) && row.id === undefined) row.id = db.seq++;
@@ -911,4 +937,548 @@ test('32. unprotected path: repeated attempts without a configured token log onc
   const events = await call(env, 'GET', '/api/security/events');
   const rows = events.data.events.filter((e) => e.event_type === 'admin_unprotected');
   assert.equal(rows.length, 1, `5 attempts without a token must log 1 row, got ${rows.length}`);
+});
+
+// ---- Phase 6.0: OAuth hardening (B1 fix) ---------------------------------------
+// Each test gets its own client IP (CF-Connecting-IP) because the OAuth
+// rate limiter (10/min per IP) is module-level and shared across tests.
+let oauthIpCounter = 0;
+function nextOAuthIp() {
+  oauthIpCounter += 1;
+  return `203.0.113.${oauthIpCounter}`;
+}
+
+function makeOAuthEnv(extra = {}) {
+  return makeEnv('sandbox', {
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+    OAUTH_ALLOWED_ORIGINS: 'https://test.invalid',
+    ...extra,
+  });
+}
+
+async function oauthRaw(env, method, path, { ip, origin, headers = {} } = {}) {
+  const h = { ...headers };
+  if (ip) h['CF-Connecting-IP'] = ip;
+  const res = await worker.fetch(
+    new Request(`${origin || 'https://test.invalid'}${path}`, { method, headers: h }),
+    env,
+  );
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* redirect/HTML body */ }
+  return { status: res.status, headers: res.headers, text, data };
+}
+
+async function oauthStart(env, ip, extra = {}) {
+  return oauthRaw(env, 'GET', '/api/oauth/google/start', {
+    ip,
+    headers: { Authorization: `Bearer ${env.ADMIN_TOKEN}` },
+    ...extra,
+  });
+}
+
+function parseStart(res) {
+  const loc = res.headers.get('Location');
+  assert.ok(loc, 'start must redirect to Google');
+  const googleUrl = new URL(loc);
+  const state = googleUrl.searchParams.get('state');
+  const challenge = googleUrl.searchParams.get('code_challenge');
+  const cookies = {};
+  for (const sc of res.headers.getSetCookie()) {
+    const [pair] = sc.split(';');
+    const eq = pair.indexOf('=');
+    cookies[pair.slice(0, eq).trim()] = decodeURIComponent(pair.slice(eq + 1).trim());
+  }
+  return { googleUrl, state, challenge, cookies, location: loc };
+}
+
+function cookieHeader(cookies) {
+  return Object.entries(cookies).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('; ');
+}
+
+async function oauthCallback(env, ip, query, cookies) {
+  return oauthRaw(env, 'GET', `/api/oauth/google/callback${query}`, {
+    ip,
+    headers: cookies ? { Cookie: cookieHeader(cookies) } : {},
+  });
+}
+
+// Stub Google's token endpoint. Returns { calls, restore }.
+function stubGoogleToken(response, status = 200) {
+  const orig = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: init?.body ? String(init.body) : '' });
+    return { ok: status >= 200 && status < 300, status, json: async () => response };
+  };
+  return { calls, restore: () => { globalThis.fetch = orig; } };
+}
+
+const OAUTH_SCOPES = 'https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.events';
+
+async function runValidFlow(env, ip, code = 'auth-code-1') {
+  const start = await oauthStart(env, ip);
+  assert.equal(start.status, 302, `start must 302, got ${start.status}: ${start.text}`);
+  const parsed = parseStart(start);
+  const cb = await oauthCallback(env, ip, `?code=${code}&state=${encodeURIComponent(parsed.state)}`, parsed.cookies);
+  return { start, cb, ...parsed };
+}
+
+// 33. Valid full flow stores the refresh token and audits the connection ------
+test('33. OAuth valid flow: start -> callback stores refresh token, redirects to ?oauth=ok', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-new-1', scope: OAUTH_SCOPES });
+  try {
+    const { cb } = await runValidFlow(env, ip);
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').endsWith('/?oauth=ok'), `callback must redirect to ?oauth=ok, got ${cb.headers.get('Location')}`);
+    assert.equal(stub.calls.length, 1, 'token endpoint must be called exactly once');
+    assert.equal(env.DB.settings.get('google_refresh_token'), 'rt-new-1');
+    const auditRes = await call(env, 'GET', '/api/audit');
+    const actions = (auditRes.data.entries || []).map((e) => e.action);
+    assert.ok(actions.includes('oauth_token_updated'), 'audit must record oauth_token_updated');
+    assert.ok(actions.includes('oauth_connection_verified'), 'audit must record oauth_connection_verified');
+  } finally { stub.restore(); }
+});
+
+// 34. Start requires an admin token --------------------------------------------
+test('34. OAuth start without a valid admin token is 401', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const noAuth = await oauthRaw(env, 'GET', '/api/oauth/google/start', { ip });
+  assert.equal(noAuth.status, 401);
+  const wrong = await oauthRaw(env, 'GET', '/api/oauth/google/start', {
+    ip, headers: { Authorization: 'Bearer wrong-token' },
+  });
+  assert.equal(wrong.status, 401);
+});
+
+// 35. Start without a Google client id -----------------------------------------
+test('35. OAuth start without GOOGLE_CLIENT_ID is 400', async () => {
+  const env = makeOAuthEnv({ GOOGLE_CLIENT_ID: undefined });
+  delete env.GOOGLE_CLIENT_ID;
+  const res = await oauthStart(env, nextOAuthIp());
+  assert.equal(res.status, 400);
+  assert.match(res.data.error, /not configured/);
+});
+
+// 36. Start sets both __Host- cookies with the right attributes ---------------
+test('36. OAuth start sets state + verifier __Host- cookies (HttpOnly, Secure, SameSite=Lax, Path=/, Max-Age=600)', async () => {
+  const env = makeOAuthEnv();
+  const res = await oauthStart(env, nextOAuthIp());
+  assert.equal(res.status, 302);
+  const setCookies = res.headers.getSetCookie();
+  assert.equal(setCookies.length, 2, `expected 2 Set-Cookie headers, got ${setCookies.length}`);
+  for (const sc of setCookies) {
+    assert.match(sc, /^__Host-ip_oauth_(state|verifier)=[^;]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=600$/, `bad cookie: ${sc}`);
+  }
+});
+
+// 37. Start redirect carries state + S256 challenge + pinned redirect + scopes -
+test('37. OAuth start redirect carries state, S256 challenge, pinned redirect_uri and both scopes', async () => {
+  const env = makeOAuthEnv();
+  const res = await oauthStart(env, nextOAuthIp());
+  const { googleUrl, state, challenge, cookies } = parseStart(res);
+  assert.equal(googleUrl.origin, 'https://accounts.google.com');
+  assert.equal(googleUrl.pathname, '/o/oauth2/v2/auth');
+  assert.ok(state && state.length >= 43, 'state must be a 256-bit base64url value');
+  assert.equal(googleUrl.searchParams.get('response_type'), 'code');
+  assert.equal(googleUrl.searchParams.get('redirect_uri'), 'https://test.invalid/api/oauth/google/callback');
+  assert.equal(googleUrl.searchParams.get('scope'), OAUTH_SCOPES);
+  assert.equal(googleUrl.searchParams.get('access_type'), 'offline');
+  assert.equal(googleUrl.searchParams.get('prompt'), 'consent');
+  assert.equal(googleUrl.searchParams.get('code_challenge_method'), 'S256');
+  assert.ok(challenge && challenge.length === 43, 'S256 challenge must be a 43-char base64url SHA-256');
+  assert.ok(cookies['__Host-ip_oauth_state'], 'state cookie must be set');
+  assert.ok(cookies['__Host-ip_oauth_verifier'], 'verifier cookie must be set');
+});
+
+// 38. Disallowed redirect origin is rejected -----------------------------------
+test('38. OAuth start rejects a redirect origin outside the allowlist', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const evil = await oauthStart(env, ip, { origin: 'https://evil.example' });
+  assert.equal(evil.status, 400);
+  assert.match(evil.data.error, /origin not allowed/);
+  const envNoAllow = makeEnv('sandbox', {
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+  });
+  const unlisted = await oauthStart(envNoAllow, nextOAuthIp());
+  assert.equal(unlisted.status, 400, 'test.invalid is not in the default allowlist');
+});
+
+// 39. Callback without a state parameter ---------------------------------------
+test('39. OAuth callback without a state parameter is rejected, token endpoint never called', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { cookies } = parseStart(start);
+    const cb = await oauthCallback(env, ip, '?code=auth-code-1', cookies);
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=missing_state'));
+    assert.equal(stub.calls.length, 0, 'token endpoint must never be called');
+    assert.equal(env.DB.settings.get('google_refresh_token'), undefined);
+  } finally { stub.restore(); }
+});
+
+// 40. Callback without a state cookie ------------------------------------------
+test('40. OAuth callback without a state cookie is rejected, token endpoint never called', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state } = parseStart(start);
+    const cb = await oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, null);
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=missing_state'));
+    assert.equal(stub.calls.length, 0);
+  } finally { stub.restore(); }
+});
+
+// 41. Callback state param does not match the cookie ---------------------------
+test('41. OAuth callback with a state that does not match the cookie is rejected', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { cookies } = parseStart(start);
+    const cb = await oauthCallback(env, ip, '?code=auth-code-1&state=attacker-state-value', cookies);
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=state_mismatch'));
+    assert.equal(stub.calls.length, 0);
+  } finally { stub.restore(); }
+});
+
+// 42. Callback with an unknown state -------------------------------------------
+test('42. OAuth callback with an unknown state (no D1 row) is rejected', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { cookies } = parseStart(start);
+    // Swap the param for a well-formed but never-issued state value.
+    const fakeState = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const cb = await oauthCallback(env, ip, `?code=auth-code-1&state=${fakeState}`, {
+      ...cookies,
+      '__Host-ip_oauth_state': fakeState,
+    });
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=unknown_state'));
+    assert.equal(stub.calls.length, 0);
+  } finally { stub.restore(); }
+});
+
+// 43. Callback with an expired state -------------------------------------------
+test('43. OAuth callback with an expired state is rejected', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state, cookies } = parseStart(start);
+    env.DB.tables.oauth_states[0].expires_at = Math.floor(Date.now() / 1000) - 10;
+    const cb = await oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, cookies);
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=expired'));
+    assert.equal(stub.calls.length, 0);
+  } finally { stub.restore(); }
+});
+
+// 44. Replayed state: second callback fails, token endpoint called once --------
+test('44. OAuth replayed state: second callback is rejected, token endpoint called exactly once', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-new-1', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state, cookies } = parseStart(start);
+    const first = await oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, cookies);
+    assert.ok(first.headers.get('Location').endsWith('/?oauth=ok'));
+    const second = await oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, cookies);
+    assert.equal(second.status, 302);
+    assert.ok(second.headers.get('Location').includes('oauth=error&reason=replayed'));
+    assert.equal(stub.calls.length, 1, 'token endpoint must be called exactly once');
+  } finally { stub.restore(); }
+});
+
+// 45. Concurrent callbacks: exactly one succeeds -------------------------------
+test('45. OAuth concurrent callbacks with the same state: exactly one succeeds', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-new-1', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state, cookies } = parseStart(start);
+    const [a, b] = await Promise.all([
+      oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, cookies),
+      oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, cookies),
+    ]);
+    const locs = [a.headers.get('Location'), b.headers.get('Location')];
+    const oks = locs.filter((l) => l.endsWith('/?oauth=ok')).length;
+    const replays = locs.filter((l) => l.includes('reason=replayed')).length;
+    assert.equal(oks, 1, `exactly one callback must succeed, got ${JSON.stringify(locs)}`);
+    assert.equal(replays, 1, `exactly one callback must be a replay, got ${JSON.stringify(locs)}`);
+    assert.equal(stub.calls.length, 1, 'token endpoint must be called exactly once');
+  } finally { stub.restore(); }
+});
+
+// 46. Google denial ------------------------------------------------------------
+test('46. OAuth Google denial redirects to ?oauth=denied, token endpoint never called', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const cb = await oauthCallback(env, ip, '?error=access_denied', null);
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').endsWith('/?oauth=denied'));
+    assert.equal(stub.calls.length, 0);
+  } finally { stub.restore(); }
+});
+
+// 47. Callback without a code --------------------------------------------------
+test('47. OAuth callback without a code is rejected', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state, cookies } = parseStart(start);
+    const cb = await oauthCallback(env, ip, `?state=${encodeURIComponent(state)}`, cookies);
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=missing_code'));
+    assert.equal(stub.calls.length, 0);
+  } finally { stub.restore(); }
+});
+
+// 48. Missing client secret keeps the flow retryable ---------------------------
+test('48. OAuth callback without a client secret redirects to config error and does NOT consume the state', async () => {
+  const env = makeOAuthEnv({ GOOGLE_CLIENT_SECRET: undefined });
+  delete env.GOOGLE_CLIENT_SECRET;
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-new-1', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state, cookies } = parseStart(start);
+    const first = await oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, cookies);
+    assert.ok(first.headers.get('Location').includes('oauth=error&reason=config'));
+    assert.equal(stub.calls.length, 0, 'no exchange may happen without a client secret');
+    assert.equal(env.DB.tables.oauth_states[0].consumed_at, null, 'state must not be consumed by a config error');
+    env.GOOGLE_CLIENT_SECRET = 'test-google-client-secret';
+    const retry = await oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, cookies);
+    assert.ok(retry.headers.get('Location').endsWith('/?oauth=ok'), 'retry with the same callback must succeed after config is fixed');
+    assert.equal(stub.calls.length, 1);
+  } finally { stub.restore(); }
+});
+
+// 49. Token exchange failure ---------------------------------------------------
+test('49. OAuth token exchange failure redirects to exchange_failed and stores nothing', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ error: 'invalid_grant' }, 400);
+  try {
+    const { cb } = await runValidFlow(env, ip);
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=exchange_failed'));
+    assert.equal(env.DB.settings.get('google_refresh_token'), undefined);
+  } finally { stub.restore(); }
+});
+
+// 50. Scope mismatch -----------------------------------------------------------
+test('50. OAuth scope mismatch (Google grants fewer scopes) stores nothing', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: 'https://www.googleapis.com/auth/gmail.compose' });
+  try {
+    const { cb } = await runValidFlow(env, ip);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=scope_mismatch'));
+    assert.equal(env.DB.settings.get('google_refresh_token'), undefined);
+  } finally { stub.restore(); }
+});
+
+// 51. Refresh-token preservation ----------------------------------------------
+test('51. OAuth preserves the stored refresh token when Google returns none', async () => {
+  const env = makeOAuthEnv();
+  env.DB.settings.set('google_refresh_token', 'rt-old-kept');
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ scope: OAUTH_SCOPES });
+  try {
+    const { cb } = await runValidFlow(env, ip);
+    assert.ok(cb.headers.get('Location').endsWith('/?oauth=ok'));
+    assert.equal(env.DB.settings.get('google_refresh_token'), 'rt-old-kept', 'absent refresh token must not overwrite the stored one');
+  } finally { stub.restore(); }
+});
+
+// 52. Refresh-token replacement -----------------------------------------------
+test('52. OAuth replaces the stored refresh token when Google returns a new one', async () => {
+  const env = makeOAuthEnv();
+  env.DB.settings.set('google_refresh_token', 'rt-old');
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-new-2', scope: OAUTH_SCOPES });
+  try {
+    const { cb } = await runValidFlow(env, ip);
+    assert.ok(cb.headers.get('Location').endsWith('/?oauth=ok'));
+    assert.equal(env.DB.settings.get('google_refresh_token'), 'rt-new-2');
+  } finally { stub.restore(); }
+});
+
+// 53. PKCE verifier is sent to the token endpoint ------------------------------
+test('53. OAuth token exchange sends the PKCE code_verifier from the cookie', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-new-1', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state, cookies } = parseStart(start);
+    await oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, cookies);
+    assert.equal(stub.calls.length, 1);
+    const body = new URLSearchParams(stub.calls[0].body);
+    assert.equal(body.get('grant_type'), 'authorization_code');
+    assert.equal(body.get('code'), 'auth-code-1');
+    assert.equal(body.get('code_verifier'), cookies['__Host-ip_oauth_verifier'], 'code_verifier must equal the verifier cookie');
+    assert.equal(body.get('redirect_uri'), 'https://test.invalid/api/oauth/google/callback');
+  } finally { stub.restore(); }
+});
+
+// 54. Callback without a verifier cookie --------------------------------------
+test('54. OAuth callback without a PKCE verifier cookie is rejected, token endpoint never called', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state, cookies } = parseStart(start);
+    const noVerifier = { ...cookies };
+    delete noVerifier['__Host-ip_oauth_verifier'];
+    const cb = await oauthCallback(env, ip, `?code=auth-code-1&state=${encodeURIComponent(state)}`, noVerifier);
+    assert.ok(cb.headers.get('Location').includes('oauth=error&reason=missing_verifier'));
+    assert.equal(stub.calls.length, 0);
+  } finally { stub.restore(); }
+});
+
+// 55. Success clears both cookies ---------------------------------------------
+test('55. OAuth success response clears both state and verifier cookies', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-new-1', scope: OAUTH_SCOPES });
+  try {
+    const { cb } = await runValidFlow(env, ip);
+    const cleared = cb.headers.getSetCookie();
+    assert.equal(cleared.length, 2);
+    for (const sc of cleared) {
+      assert.match(sc, /^__Host-ip_oauth_(state|verifier)=; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=0$/, `bad clear cookie: ${sc}`);
+    }
+  } finally { stub.restore(); }
+});
+
+// 56. Failure clears both cookies ---------------------------------------------
+test('56. OAuth failure response clears both state and verifier cookies', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-x', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { cookies } = parseStart(start);
+    const cb = await oauthCallback(env, ip, '?code=auth-code-1&state=attacker-state-value', cookies);
+    assert.ok(cb.headers.get('Location').includes('reason=state_mismatch'));
+    const cleared = cb.headers.getSetCookie();
+    assert.equal(cleared.length, 2, 'failure must clear both cookies');
+    assert.ok(cleared.every((sc) => sc.includes('Max-Age=0')));
+  } finally { stub.restore(); }
+});
+
+// 57. Status endpoint ----------------------------------------------------------
+test('57. OAuth status endpoint reports not_connected, then connected after a flow', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const before = await call(env, 'GET', '/api/oauth/google/status');
+  assert.equal(before.status, 200);
+  assert.equal(before.data.connected, false);
+  assert.equal(before.data.provider, 'google');
+  assert.equal(before.data.status, 'not_connected');
+  assert.deepEqual(before.data.scopes, OAUTH_SCOPES.split(' '));
+  const stub = stubGoogleToken({ refresh_token: 'rt-new-1', scope: OAUTH_SCOPES });
+  try {
+    await runValidFlow(env, ip);
+    const after = await call(env, 'GET', '/api/oauth/google/status');
+    assert.equal(after.data.connected, true);
+    assert.equal(after.data.status, 'connected');
+    assert.ok(!JSON.stringify(after.data).includes('rt-new-1'), 'status must never contain the token');
+  } finally { stub.restore(); }
+});
+
+// 58. Status endpoint requires an admin token ---------------------------------
+test('58. OAuth status endpoint without an admin token is 401', async () => {
+  const env = makeOAuthEnv();
+  const res = await callNoAuth(env, 'GET', '/api/oauth/google/status');
+  assert.equal(res.status, 401);
+});
+
+// 59. No secrets in the audit log ----------------------------------------------
+test('59. OAuth audit log never contains the state, code, verifier or token', async () => {
+  const env = makeOAuthEnv();
+  const ip = nextOAuthIp();
+  const stub = stubGoogleToken({ refresh_token: 'rt-secret-1', scope: OAUTH_SCOPES });
+  try {
+    const start = await oauthStart(env, ip);
+    const { state, cookies } = parseStart(start);
+    const verifier = cookies['__Host-ip_oauth_verifier'];
+    await oauthCallback(env, ip, `?code=auth-code-secret&state=${encodeURIComponent(state)}`, cookies);
+    // One failed callback too (state mismatch) — its audit rows must also be clean.
+    await oauthCallback(env, ip, '?code=auth-code-secret&state=attacker-state-value', cookies);
+    const auditRes = await call(env, 'GET', '/api/audit');
+    const blob = JSON.stringify(auditRes.data);
+    for (const secret of [state, verifier, 'auth-code-secret', 'rt-secret-1']) {
+      assert.ok(!blob.includes(secret), `audit log must not contain ${secret.slice(0, 8)}…`);
+    }
+  } finally { stub.restore(); }
+});
+
+// 60. Rate limiting ------------------------------------------------------------
+test('60. OAuth start rate limit: the 11th start in a minute from one IP is 429', async () => {
+  const env = makeOAuthEnv();
+  const ip = '203.0.113.250';
+  let last;
+  for (let i = 0; i < 11; i++) {
+    last = await oauthStart(env, ip);
+    if (i < 10) assert.equal(last.status, 302, `start ${i + 1} must succeed`);
+  }
+  assert.equal(last.status, 429, '11th start must be rate limited');
+  assert.ok(last.headers.get('Retry-After'), '429 must carry Retry-After');
+});
+
+// 61. Expired state cleanup ----------------------------------------------------
+test('61. OAuth start deletes long-expired state rows and keeps live ones', async () => {
+  const env = makeOAuthEnv();
+  const now = Math.floor(Date.now() / 1000);
+  env.DB.tables.oauth_states.push(
+    { state_hash: 'old-1', purpose: 'google_connect', expires_at: now - 7200, created_at: now - 8000, consumed_at: null },
+    { state_hash: 'old-2', purpose: 'google_connect', expires_at: now - 4000, created_at: now - 5000, consumed_at: null },
+    { state_hash: 'live-1', purpose: 'google_connect', expires_at: now + 600, created_at: now, consumed_at: null },
+  );
+  const res = await oauthStart(env, nextOAuthIp());
+  assert.equal(res.status, 302);
+  const hashes = env.DB.tables.oauth_states.map((r) => r.state_hash);
+  assert.ok(!hashes.includes('old-1') && !hashes.includes('old-2'), 'expired rows must be deleted');
+  assert.ok(hashes.includes('live-1'), 'live row must survive');
+  assert.equal(hashes.length, 2, 'only the live row and the new flow row must remain');
+});
+
+// 62. Localhost origin is allowed for wrangler dev -----------------------------
+test('62. OAuth start allows http://localhost (wrangler dev) without extra config', async () => {
+  const env = makeEnv('sandbox', {
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+  });
+  const res = await oauthStart(env, nextOAuthIp(), { origin: 'http://localhost:8787' });
+  assert.equal(res.status, 302, `localhost start must redirect, got ${res.status}: ${res.text}`);
+  const { googleUrl } = parseStart(res);
+  assert.equal(googleUrl.searchParams.get('redirect_uri'), 'http://localhost:8787/api/oauth/google/callback');
 });

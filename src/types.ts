@@ -40,6 +40,11 @@ export interface Env {
    *  401 — in every execution mode. Set it as a Worker secret
    *  (`wrangler secret put ADMIN_TOKEN`); never commit it, never log it. */
   ADMIN_TOKEN?: string;
+  /** Optional extra allowed OAuth redirect origins (Phase 6.0).
+   *  Comma-separated exact origins, e.g. a preview deployment URL.
+   *  The production origin and http://localhost are always allowed;
+   *  anything else is rejected. Never set this to a wildcard. */
+  OAUTH_ALLOWED_ORIGINS?: string;
 }
 
 export interface Extraction {

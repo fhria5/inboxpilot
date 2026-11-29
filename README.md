@@ -541,24 +541,29 @@ security_events`, no LIMIT); the flood patch bounds the table's growth,
 which bounds the scan. Retention of `security_events` stays an operator
 decision — no auto-deletion was added.
 
-### 2. OAuth callback `state` (B1 — reviewed, documented, NOT patched)
+### 2. OAuth callback `state` (B1 — PATCHED in code, Phase 6.0, 29 Nov; NOT yet deployed)
 Full review in [`docs/SECURITY-REVIEW-5.3-B1.md`](docs/SECURITY-REVIEW-5.3-B1.md):
-the callback accepts any valid Google `code` with no `state` value,
+the callback accepted any valid Google `code` with no `state` value,
 no cookie binding, no expiry and no one-time check (login CSRF /
-account-binding CSRF, CWE-352, Medium — an attacker who gets the
+account-binding CSRF, CWE-352, Medium — an attacker who got the
 operator to click a crafted callback link could swap the stored Google
-refresh token for their own account's). The minimal patch (state +
-HttpOnly cookie double-submit + single-use D1 record, 4 tests) is
-specified in the review doc but was **deliberately not applied before
-the freeze**: it touches the only path that writes
-`google_refresh_token`, and a bug there would break re-consent with no
-time to re-verify the live E2E flow. Mitigations in force: operator
-rule — never open an `/api/oauth/google/callback` link sent by anyone,
-only start the flow yourself at `/api/oauth/google/start`; detection —
-every token overwrite writes an `oauth_connected` audit event, so an
-event the operator did not just trigger means the token was replaced
-(re-run the flow to restore it). Post-freeze (Phase 5.4): implement the
-patch + tests, then re-run the live E2E.
+refresh token for their own account's). The fix is now implemented in
+this repo — see [`docs/OAUTH-HARDENING-6.0.md`](docs/OAUTH-HARDENING-6.0.md)
+and [`PHASE_6_0_REPORT.md`](PHASE_6_0_REPORT.md): 256-bit state +
+`__Host-` HttpOnly cookie binding + PKCE S256 + atomic single-use D1
+record (`oauth_states`, migration `0005`), admin-gated start, pinned
+redirect origin, new `GET /api/oauth/google/status` endpoint, dashboard
+Connect button, 30 new tests (33–62), full suite 142/142, tsc clean.
+**Deployment is NOT done and needs separate explicit authorization
+after the submission** — the live Worker (v29) still runs the old
+callback, so until a Phase 6.0 deploy the mitigations below stay in
+force for the deployed Worker: operator rule — never open an
+`/api/oauth/google/callback` link sent by anyone, only start the flow
+yourself from the dashboard Connect button; detection — every token
+overwrite writes an `oauth_token_updated` audit event, so an event the
+operator did not just trigger means the token was replaced (re-run the
+flow to restore it). After deploy: re-run the live E2E to prove the
+Google connection still works.
 
 ### 3. Demo plan
 Timed 2:57 plan (7 scenes, all 14 required elements) in

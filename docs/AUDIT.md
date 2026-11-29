@@ -244,3 +244,26 @@ existing suite covering those still passes unchanged. Scores after Phase 1:
 Reliability **19/20**, total **≈ 82/100**; all four safety bonuses remain
 VERIFIED. Still open: G-01 `ADMIN_TOKEN` (owner action), G-02 polling,
 G-08 follow-ups, G-09 digest (all Phase 2, post-submit).
+
+## Phase 6.0 — OAuth hardening (29 Nov 2026, code only, NOT deployed)
+
+B1 (login CSRF / account-binding CSRF, CWE-352, Medium) patched in the
+repo from the ChatGPT blueprint, as reviewed against the real code.
+State (256-bit) + `__Host-` HttpOnly cookie binding + PKCE S256 +
+atomic single-use D1 record (`oauth_states`, migration `0005`),
+admin-gated start, pinned redirect origin, new status endpoint,
+dashboard Connect button. No new scopes, no polling, refresh-token
+preservation kept. 30 new tests (33–62, `test/security.test.mjs`).
+
+| Gap | Fix | Files | Tests |
+|---|---|---|---|
+| B1 OAuth callback accepts any valid code, no state | State + cookie + PKCE + atomic consume before exchange; admin-gated start; pinned origin; status endpoint | `src/lib/security/oauth.ts` (new), `src/index.ts`, `src/lib/security/ratelimit.ts`, `src/types.ts`, `migrations/0005_oauth_state_security.sql`, `public/index.html`, `src/dashboard.ts` | 33–62 |
+| No OAuth status endpoint existed (blueprint assumed one) | Added `GET /api/oauth/google/status` (admin-gated, existence only) | `src/index.ts`, `src/lib/security/oauth.ts` | 57–58 |
+
+Verification (local only): `npx tsc --noEmit` clean; `npm test`
+**142/142 pass, 0 fail** (112 existing + 30 new). No regression in any
+other suite. NOT verified: production D1 migration, production Worker
+behaviour, live Google re-consent, live E2E against the hardened code.
+Deployment needs separate explicit authorization after the submission;
+the live Worker (v29) still runs the old callback (B1 open there).
+Full record: `docs/OAUTH-HARDENING-6.0.md`, `PHASE_6_0_REPORT.md`.
