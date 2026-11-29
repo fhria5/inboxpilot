@@ -237,3 +237,30 @@ Sample email: lia@example.com, "Meeting: Project sync", tomorrow
 - One client quirk found: Cloudflare error 1010 blocks the default
   Python-urllib User-Agent; the check script identifies itself with
   its own User-Agent instead. No product impact.
+
+## ADDENDUM 3 — 29 Nov 2026 ~12:43 WITA: KILL-SWITCH CHECK PASSED
+
+Both scopes tested behaviourally on the live Worker v29 (operator
+token, scripts `/tmp/ks_check.py` + `/tmp/ks_check2.py`, token via
+env only, never stored; a finally-block disables both scopes so the
+Worker is never left blocked).
+
+- **Execution scope:** ON → execute returns 503 "kill switch
+  active". OFF → execute runs again. Enabling paused 3 in-flight
+  tasks; disabling restored all 3 (the 2 pre-existing planned tasks
+  are back to `planned`, unharmed).
+- **The "partial" finding (not a defect):** the first execute after
+  restore returned overall `partial` because
+  create_calendar_event correctly refused a double booking —
+  "Overlaps existing event 'Meeting to sync on the project.'
+  (2026-11-30T15:00–16:00)" — the slot was already booked by the
+  E2E run, so the draft step skipped. Re-run on a free slot
+  (30 Nov 17:00) → overall `completed`, verified true, 3/3 steps
+  VERIFIED (`evt_mx1cssvq`, `draft_mx1cst8f`).
+- **Account scope:** ON → ingest returns 503 "kill switch active
+  (account)". OFF → ingest 201 again.
+- **Final state:** both scopes OFF, kill_switch "0", Worker healthy.
+- **Minor API note:** the GET response's top-level `kill_switch`
+  field tracks the execution scope only — with account ON it still
+  reads "0" while `account: true`. The per-scope fields are correct;
+  the dashboard should read those, not the headline field.
