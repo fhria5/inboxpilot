@@ -25,7 +25,9 @@ Date: 29 Nov 2026 (all times WITA unless noted). Freeze: Tue 1 Dec 2026
   No force push attempted; remote URL untouched; no token printed or
   placed in command history. Manual path (unchanged): push from a
   machine where GitHub is connected, or connect GitHub in Muse. The
-  branch now carries **7 unpushed commits**.
+  branch carries **7 unpushed commits at the time this report was
+  written** (the report commit itself and any later docs commits are
+  additional — see `git log`).
 - **Remote verification (public API):** repo `fhria5/inboxpilot` is
   public and readable; branches on GitHub are still only `main` +
   `phase-1-hardening`; latest main commit `cc9a0cd`. The
