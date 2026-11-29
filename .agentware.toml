@@ -1,0 +1,4 @@
+[project]
+name = "InboxPilot"
+track = "Inbox & Calendar"
+pitch = "Autonomous Inbox Operations Agent"
