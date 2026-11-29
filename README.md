@@ -57,11 +57,11 @@ verification of every side effect.
   idempotent, `force:true` to rerun; kill switch returns 503; **no
   calendar/email side effects**) and `GET /api/tasks/:id/transitions`.
   Every transition is stored in `task_transitions` and audited.
-- **Tests**: 112/112 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
+- **Tests**: 142/142 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
   acceptance cases (normal meeting, deadline, relative dates, ambiguous date,
   missing duration, prompt injection, invalid Gemini JSON, duplicate email,
   Gemini timeout, empty email, oversized email, D1 persistence) + 16 Phase 3
-  execution tests (see below) + 10 Phase 1 hardening regression tests (G-03–G-07, G-14, G-17).
+  execution tests (see below) + 10 Phase 1 hardening regression tests (G-03–G-07, G-14, G-17) + 30 Phase 6.0 OAuth tests (tests 33–62, state/PKCE/callback validation).
 
 ## Phase 3 — Tool Execution Engine
 
@@ -314,7 +314,7 @@ the embedded copy stays in sync). Realistic data appears only in automated
 tests, never in production.
 
 ### Tests & viewport verification
-- `npm test`: **112/112 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 32 security incl. 7 Phase 5.2 fail-closed auth tests + 6 Phase 5.3 B2 log-sampling tests + 7 dashboard),
+- `npm test`: **142/142 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 32 security incl. 7 Phase 5.2 fail-closed auth tests + 6 Phase 5.3 B2 log-sampling tests + 7 dashboard + 30 OAuth, Phase 6.0 tests 33–62),
   `tsc --noEmit` clean.
 - Playwright (Chromium) against local `wrangler dev` with real D1 data:
   **desktop 1440×900** — no horizontal overflow, metrics render real
@@ -433,7 +433,7 @@ direct tunnel, so API calls were fulfilled with live data fetched via
 curl — layout, CSS, and JS are the real deployed files).
 
 ### Tests
-`npm test`: **112/112 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 32 security incl. 7 Phase 5.2 fail-closed auth tests + 6 Phase 5.3 B2 log-sampling tests + 7 dashboard), `tsc --noEmit` clean. New tests cover: missing
+`npm test`: **142/142 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 32 security incl. 7 Phase 5.2 fail-closed auth tests + 6 Phase 5.3 B2 log-sampling tests + 7 dashboard + 30 OAuth, Phase 6.0 tests 33–62), `tsc --noEmit` clean. New tests cover: missing
 and invalid admin credentials rejected (both modes), protected kill
 switch and approval operations, correct state after clarification /
 policy denial / approval requirement, no completion before verification,
@@ -648,7 +648,7 @@ Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 112/112, no keys needed (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit + 32 security + 7 dashboard)
+npm test                                   # 142/142, no keys needed (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit + 32 security + 7 dashboard + 30 OAuth)
 npx wrangler d1 create inboxpilot-db       # copy the database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # your own Gemini key (optional: dry-run/fallback works without it)

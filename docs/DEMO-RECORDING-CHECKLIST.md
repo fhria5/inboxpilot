@@ -74,7 +74,7 @@ Scenes 1, 6.
 - Human approval is required for every write by design — show it as a
   feature, not a limitation.
 - Tests cited on screen or in the description must be the real numbers:
-  `npm test` **112/112 pass**, `tsc --noEmit` clean.
+  `npm test` **142/142 pass**, `tsc --noEmit` clean.
 
 ## After recording (owner only)
 

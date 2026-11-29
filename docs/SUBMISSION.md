@@ -9,9 +9,9 @@
 
 - [x] Public GitHub repo with OSI license: https://github.com/fhria5/inboxpilot (MIT, `LICENSE` at root)
 - [x] All code written inside the 72h window (clean-room rebuild; design reused, code newly written; the pre-kickoff `inbox-sentinel` project is a separate codebase and was never copied from)
-- [x] `README.md` accurate: architecture, 12 components, Phases 1–5.1, security bonuses, "how judges run it themselves", live links, audit summary
+- [x] `README.md` accurate: architecture, 12 components, Phases 1–5.1 + Phase 6.0 OAuth hardening, security bonuses, "how judges run it themselves", live links, audit summary
 - [x] `AGENT.md` at repo root: identity, capabilities, guardrails, run instructions, traces, known limitations
-- [x] Tests: `npm test` **112/112 pass**, `tsc --noEmit` clean — no keys needed
+- [x] Tests: `npm test` **142/142 pass** (112 + 30 new Phase 6.0 OAuth tests), `tsc --noEmit` clean — no keys needed
 - [x] Adversarial suite: `test/adversarial.test.mjs` (10 mandatory cases + 2 audit regressions + 10 Phase 1 hardening regressions), reproducible via `npm test`
 - [x] Technical audit: `docs/AUDIT.md` (scores with evidence, safety bonuses, adversarial results, bugs fixed vs open)
 - [x] Demo scenario: `docs/DEMO.md` (timed ≤3:00 script for one full run)
@@ -22,9 +22,9 @@
 
 ## Still needs the owner (do these before submit)
 
-- [x] **Phase 1 hardening deployed (29 Nov, as part of the Phase 5.2 bundle):** the gap-closure fixes (G-03–G-07, G-14, G-17; 112/112 tests, `tsc` clean) are live on the Worker (deployment `44b78d90`, 29 Nov 11:03 WITA). **Branch push still pending (owner action):** the sandbox cannot authenticate to GitHub (`git push` fails: `could not read Username`), so the owner must push branch `phase-5-2-branding-security` from a machine where GitHub is connected, or connect GitHub in Muse. No force push. All commits after `cc9a0cd` on this branch are unpushed — see `git log` for the current HEAD (this line intentionally names no hash, so it cannot go stale).
+- [x] **Phase 1 hardening deployed (29 Nov, as part of the Phase 5.2 bundle):** the gap-closure fixes (G-03–G-07, G-14, G-17; 112/112 tests at deploy time, `tsc` clean) are live on the Worker (deployment `44b78d90`, 29 Nov 11:03 WITA). **Branch pushed:** remote `phase-5-2-branding-security` verified 29 Nov 12:20 WITA (11 commits via GitHub API; local/remote SHAs differ by design — never `git push`/`git pull` this branch, use `scripts/gh_push_branch.py`).
 - [x] **Phase 5.4 submission files added (29 Nov, docs + real trace export only — no code, no deploy):** `SAFETY.md` (guardrails, kill switch, monitoring, audit, residual risks), `.env.example` (all secrets listed, placeholders only), `.agentware.toml` (track + pitch), `traces/` (real audit-chain export, latest 100 entries ids 73–172, hash-linked, + README). See `docs/PHASE-6-BACKLOG.md` for what is deliberately NOT in this phase.
-- [x] **Phase 5.3 deployed (29 Nov, durable B2):** the log-sampling patch is live on the Worker (version 29, `7d5ab0c5`, 29 Nov 11:43 WITA; 112/112 tests, `tsc` clean). Production burst verification passed: 20 unauthenticated requests added **0** new `security_events` rows (first failure of the action in the window already logged by the smoke check). Health + 401 gates + kill switch re-verified 11:43 WITA. **Branch push still pending (owner action)** — see the Phase 1 item above.
+- [x] **Phase 5.3 deployed (29 Nov, durable B2):** the log-sampling patch is live on the Worker (version 29, `7d5ab0c5`, 29 Nov 11:43 WITA; 112/112 tests at deploy time, `tsc` clean). Production burst verification passed: 20 unauthenticated requests added **0** new `security_events` rows (first failure of the action in the window already logged by the smoke check). Health + 401 gates + kill switch re-verified 11:43 WITA. **Branch pushed** — see the Phase 1 item above.
 - [ ] **Record the demo video (≤3 min, one full unattended run)** — timed plan in `docs/DEMO-PLAN-5.3.md`, script in `docs/DEMO.md`; upload to YouTube as **Public**; paste the URL into `README.md` (Live demo section) and here, then push.
 - [x] **`ADMIN_TOKEN` set and verified (29 Nov):** the token is configured on the live Worker (`/api/health` reports `admin_configured: true`); fail-closed auth is live — every sensitive endpoint returns 401 without a valid token (verified 29 Nov 11:14 WITA). Do not paste the token in chat.
 - [ ] **Delete the old repo `fhria5/inbox-sentinel` on GitHub** (Settings → Danger Zone → Delete repository). Only after: the Phase 5.2 branch is on GitHub, the new README is complete, and the new deployment is active. The GitHub connector cannot delete repos; only the owner can. The old repo is pre-kickoff code and must not be confused with this submission. Local files, Worker, and D1 of the old project are unaffected by deleting the repo.
@@ -39,7 +39,7 @@
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 112/112, no keys needed
+npm test                                   # 142/142, no keys needed
 npx wrangler d1 create inboxpilot-db       # copy database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # optional: deterministic fallback works without it

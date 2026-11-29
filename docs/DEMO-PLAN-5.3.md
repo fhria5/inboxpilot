@@ -86,4 +86,4 @@ Element coverage: all 14 covered (1: S1 · 2: S1–2 · 3: S2–3 · 4: S3 · 5:
 - The demo proves the **sandbox** loop end-to-end; it does not prove live Gmail/Calendar integration. Live OAuth and one live end-to-end run (real Calendar event + real Gmail draft, both read-back verified) happened separately in Phase 3 and are documented in `docs/AUDIT.md` — the video must not imply the on-screen event/draft are real Google objects.
 - No Gmail inbox polling exists (ingest is manual/API) — do not claim the agent "watches the inbox" in the narration.
 - Human approval is required for every write by design — the video shows it as a feature, not a limitation.
-- Tests cited on screen or in the description must be the real numbers: `npm test` **112/112 pass**, `tsc --noEmit` clean.
+- Tests cited on screen or in the description must be the real numbers: `npm test` **142/142 pass**, `tsc --noEmit` clean.
