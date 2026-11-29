@@ -207,3 +207,33 @@ Section A above is superseded. The branch IS on GitHub now.
   pushed via the API script; (2) submit the form before 1 Dec 02:00
   WITA; (3) delete `fhria5/inbox-sentinel` (owner only, after the
   branch is verified — it now is).
+
+## ADDENDUM 2 — 29 Nov 2026 ~12:38 WITA: END-TO-END CHECK PASSED
+
+Full sandbox E2E run against the live Worker v29 with the operator
+token (script `/tmp/e2e_check.py`, token via env only, never stored).
+Sample email: lia@example.com, "Meeting: Project sync", tomorrow
+15:00–16:00. **Every step passed:**
+
+- Health 200, mode sandbox, admin configured. Unauthenticated and
+  wrong-token requests still 401.
+- Ingest 201 → task `task_mx1clx4i_j7la0kat`, status received.
+- Agent-run → READY, source **gemini**: classification
+  meeting_request (0.85); extraction date 2026-11-30, time 15:00,
+  duration 60 min; plan calendar.check_conflict +
+  calendar.create_event + gmail.create_draft; transitions
+  RECEIVED → CLASSIFYING → EXTRACTING → PLANNING → READY.
+- Approve (admin_auth token) → awaiting_approval.
+- Execute → overall completed, verified true, mode sandbox,
+  dry_run false: detect_conflicts ok (34 ms), create_calendar_event
+  ok → `evt_mx1cm53o_9ev7via2` (453 ms), create_email_draft ok →
+  `draft_mx1cm5hb_k54c6yib` (433 ms). All 3 steps VERIFIED.
+- Verify → verified true: "All side effects independently verified."
+  2 verification records, expected == actual JSON.
+- Audit chain verify → verified true, `verified_with_legacy`, 129
+  checked, 52 legacy, 0 issues. Metrics: 26 tasks (10 verified),
+  29 actions completed, 0 unverified, 0 workflow errors, kill
+  switch both scopes false. Final task status: **verified**.
+- One client quirk found: Cloudflare error 1010 blocks the default
+  Python-urllib User-Agent; the check script identifies itself with
+  its own User-Agent instead. No product impact.
