@@ -46,7 +46,7 @@ import {
   isExecutionBlocked,
   setKillSwitchState,
 } from './lib/security/killswitch.ts';
-import { logAuthFailure, logUnprotectedAdmin, requireAdminAuth } from './lib/security/admin.ts';
+import { logAuthFailureSampled, logUnprotectedAdminSampled, requireAdminAuth } from './lib/security/admin.ts';
 import { analyzeRecovery, runRecovery } from './lib/security/recovery.ts';
 import { collectMetrics, listSecurityEvents, logSecurityEvent } from './lib/security/monitor.ts';
 import { verifyAuditChain } from './lib/security/audit-chain.ts';
@@ -90,8 +90,11 @@ async function adminGate(
 ): Promise<{ res: Response } | { mode: 'token' }> {
   const admin = requireAdminAuth(req, env);
   if (!admin.ok) {
-    if (!env.ADMIN_TOKEN) await logUnprotectedAdmin(env.DB, action);
-    else await logAuthFailure(env.DB, action);
+    // Phase 5.3, B2: sample the failure logging (per IP+action, global
+    // cap) so a flood of bad requests cannot exhaust D1/write quotas.
+    // The 401 itself is never sampled.
+    if (!env.ADMIN_TOKEN) await logUnprotectedAdminSampled(env.DB, clientIp(req), action);
+    else await logAuthFailureSampled(env.DB, clientIp(req), action);
     return { res: err(admin.error ?? 'admin token required', admin.status ?? 401) };
   }
   return { mode: admin.mode };

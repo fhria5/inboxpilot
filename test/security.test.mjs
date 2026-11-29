@@ -1,4 +1,5 @@
-// Phase 4 security & reliability tests, extended with Phase 5.2 fail-closed auth tests (26 cases).
+// Phase 4 security & reliability tests, extended with Phase 5.2 fail-closed auth tests (26 cases)
+// and Phase 5.3 B2 auth-failure log sampling tests (32 cases total).
 // Generic in-memory fake D1 (same design as the Phase 3 execution tests),
 // extended with the Phase 4 tables: approval_requests, security_events,
 // kill_switch_state, recovery_records, agent_health.
@@ -12,6 +13,7 @@ import { analyzeContent } from '../src/lib/security/injection.ts';
 import { evaluatePolicy } from '../src/lib/security/policy.ts';
 import { classifyRetry, backoffDelayMs } from '../src/lib/security/retry.ts';
 import { redactSecrets } from '../src/lib/security/redact.ts';
+import { createAuthFailureSampler, authFailureSampler } from '../src/lib/security/ratelimit.ts';
 import { audit } from '../src/lib/db.ts';
 
 // ---- Generic fake D1 --------------------------------------------------------
@@ -167,9 +169,12 @@ class FakeD1 {
 }
 
 // ---- Helpers ----------------------------------------------------------------
-// Phase 5.2: tests authenticate by default (the operator token), mirroring
-// the dashboard. Use callNoAuth for explicit unauthenticated calls.
+// Phase 5.3, B2: the auth-failure sampler is module-level state in the worker,
+// so each test resets it here (like the fresh FakeD1 per test) — otherwise
+// earlier tests in the same file could exhaust a per-IP bucket and a later
+// test asserting "refused calls are logged" would see the row suppressed.
 function makeEnv(mode = 'sandbox', extra = {}) {
+  authFailureSampler.reset();
   return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', EXECUTION_MODE: mode, ADMIN_TOKEN: 'test-admin-token', ...extra };
 }
 
@@ -811,4 +816,103 @@ test('26. logs redact authorization credentials', async () => {
   await audit(env.DB, 't-bearer', 'test_action', 'Authorization: Bearer abcDEF123456');
   const list = await call(env, 'GET', '/api/audit');
   assert.ok(!JSON.stringify(list.data).includes('abcDEF123456'), 'bearer token must not appear in audit logs');
+});
+
+// Phase 5.3, B2: auth-failure log sampling ------------------------------------------
+// The sampler is a module-level singleton, so each test resets it first.
+// All worker-level tests below count rows via the real /api/security/events
+// endpoint (capped at 50 rows server-side — the counts asserted here are
+// far below that).
+
+// 27. Flood sampling bounds writes ---------------------------------------------------
+test('27. flood sampling bounds writes: 100 unauthenticated requests log a handful of rows, not 100', async () => {
+  authFailureSampler.reset();
+  const env = makeEnv();
+  let denied = 0;
+  for (let i = 0; i < 100; i++) {
+    const r = await callNoAuth(env, 'GET', '/api/tasks');
+    assert.equal(r.status, 401, `request ${i} must be 401`);
+    denied++;
+  }
+  assert.equal(denied, 100);
+  const events = await call(env, 'GET', '/api/security/events');
+  assert.equal(events.status, 200, JSON.stringify(events.data));
+  const failures = events.data.events.filter((e) => e.event_type === 'auth_failure');
+  // 5 individual rows in the normal case; up to 11 only if the loop
+  // straddles a 60s window boundary (5 + 1 summary + up to 5 in the new
+  // window). Either way it is a handful, never 100.
+  assert.ok(failures.length >= 1 && failures.length <= 11, `expected a handful of auth_failure rows, got ${failures.length}`);
+});
+
+// 28. Legitimate mistakes still log individually --------------------------------------
+test('28. legitimate mistakes still log individually; operator is not locked out', async () => {
+  authFailureSampler.reset();
+  const env = makeEnv();
+  for (let i = 0; i < 3; i++) {
+    const wrong = await call(env, 'GET', '/api/metrics', undefined, { Authorization: 'Bearer nope' });
+    assert.equal(wrong.status, 401);
+  }
+  const events = await call(env, 'GET', '/api/security/events');
+  const failures = events.data.events.filter((e) => e.event_type === 'auth_failure');
+  assert.equal(failures.length, 3, `3 wrong-token attempts must log 3 rows, got ${failures.length}`);
+  const ok = await call(env, 'GET', '/api/metrics');
+  assert.equal(ok.status, 200, 'a correct token must still work after failed attempts');
+});
+
+// 29. Per-IP independence ---------------------------------------------------------------
+test('29. per-IP independence: one attacker burst does not suppress another IP signal', async () => {
+  authFailureSampler.reset();
+  const env = makeEnv();
+  for (let i = 0; i < 10; i++) {
+    const a = await callNoAuth(env, 'GET', '/api/tasks', undefined, { 'CF-Connecting-IP': '203.0.113.1' });
+    assert.equal(a.status, 401);
+    const b = await callNoAuth(env, 'GET', '/api/tasks', undefined, { 'CF-Connecting-IP': '203.0.113.2' });
+    assert.equal(b.status, 401);
+  }
+  const events = await call(env, 'GET', '/api/security/events');
+  const failures = events.data.events.filter((e) => e.event_type === 'auth_failure');
+  // 5 rows per IP (IPs are sampling keys only and are never persisted,
+  // so independence is visible only via the total: 10, not 5).
+  assert.equal(failures.length, 10, `expected 5 rows per IP (10 total), got ${failures.length}`);
+});
+
+// 30. Global budget (sampler unit test) --------------------------------------------------
+test('30. global budget caps logged rows across many distinct IPs', async () => {
+  const s = createAuthFailureSampler({ perIpPerMinute: 5, globalPerMinute: 3 });
+  let logged = 0;
+  for (let i = 0; i < 10; i++) {
+    if (s.check(`10.0.0.${i}:tasks`, 1_000_000).log) logged++;
+  }
+  assert.equal(logged, 3, 'only the first 3 failures may log under a global budget of 3');
+});
+
+// 31. Fail-closed behavior unchanged under flood -------------------------------------------
+test('31. fail-closed behavior unchanged under flood; valid token still works mid-flood', async () => {
+  authFailureSampler.reset();
+  const env = makeEnv();
+  for (let i = 0; i < 20; i++) {
+    const r = await callNoAuth(env, 'GET', '/api/tasks');
+    assert.equal(r.status, 401, `request ${i} must be 401`);
+    assert.match(String(r.data.error || ''), /admin token required/);
+    if (i === 10) {
+      const ok = await call(env, 'GET', '/api/tasks');
+      assert.equal(ok.status, 200, 'a valid-token request interleaved mid-flood must succeed');
+    }
+  }
+});
+
+// 32. Window rollover resumes logging + summary row -----------------------------------------
+test('32. window rollover resumes logging and emits one summary row for the suppressed burst', async () => {
+  const s = createAuthFailureSampler();
+  const t0 = 1_000_000;
+  const first = [];
+  for (let i = 0; i < 10; i++) first.push(s.check('1.2.3.4:tasks', t0));
+  assert.equal(first.filter((r) => r.log).length, 5, 'first 5 failures in a window log individually');
+  assert.equal(first.filter((r) => !r.log).length, 5, 'the rest are suppressed, not logged');
+  const rollover = s.check('1.2.3.4:tasks', t0 + 61_000);
+  assert.equal(rollover.log, true, 'logging resumes after the window rolls over');
+  assert.equal(rollover.flushSummary?.count, 5, 'one summary row must report the 5 suppressed failures');
+  const next = s.check('1.2.3.4:tasks', t0 + 61_000);
+  assert.equal(next.log, true, 'the new window logs individually again');
+  assert.equal(next.flushSummary, undefined, 'no second summary for an empty suppressed count');
 });

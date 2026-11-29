@@ -17,6 +17,7 @@
 // are logged as security events (auth_failure / admin_unprotected).
 // The warning clears only when ADMIN_TOKEN is genuinely configured.
 import { logSecurityEvent } from './monitor.ts';
+import { authFailureSampler } from './ratelimit.ts';
 
 export type AdminAuthMode = 'token' | 'blocked';
 
@@ -78,4 +79,44 @@ export async function logUnprotectedAdmin(
     severity: 'medium',
     detail: `${action} without ADMIN_TOKEN configured${detail ? ` — ${detail}` : ''}`,
   });
+}
+
+/** Sampled variants (Phase 5.3, B2): bound the D1 writes from failed admin
+ *  calls so a flood cannot exhaust the platform quotas. The 401 itself is
+ *  untouched — only the logging is sampled. First failures per IP+action
+ *  log individually; a suppressed burst produces exactly one summary row
+ *  when its window rolls over. The IP is a sampling key only and is never
+ *  persisted. */
+export async function logAuthFailureSampled(
+  db: D1Database,
+  ip: string,
+  action: string,
+  detail = '',
+): Promise<void> {
+  const s = authFailureSampler.check(`${ip}:${action}`);
+  if (s.flushSummary) {
+    await logSecurityEvent(db, {
+      eventType: 'auth_failure',
+      severity: 'medium',
+      detail: `${action}: ${s.flushSummary.count} further failed attempts suppressed in 60s window`,
+    });
+  }
+  if (s.log) await logAuthFailure(db, action, detail);
+}
+
+export async function logUnprotectedAdminSampled(
+  db: D1Database,
+  ip: string,
+  action: string,
+  detail = '',
+): Promise<void> {
+  const s = authFailureSampler.check(`${ip}:${action}`);
+  if (s.flushSummary) {
+    await logSecurityEvent(db, {
+      eventType: 'admin_unprotected',
+      severity: 'medium',
+      detail: `${action}: ${s.flushSummary.count} further attempts suppressed in 60s window`,
+    });
+  }
+  if (s.log) await logUnprotectedAdmin(db, action, detail);
 }

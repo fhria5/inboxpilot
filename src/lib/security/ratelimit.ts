@@ -49,6 +49,67 @@ export function createRateLimiter(maxRequests: number, windowMs: number) {
 
 export const ingestRateLimiter = createRateLimiter(INGEST_RATE_LIMIT_MAX, INGEST_RATE_LIMIT_WINDOW_MS);
 
+// Auth-failure log sampling (Phase 5.3, B2). Throttles the *logging* of
+// failed admin calls, never the 401: the gate still refuses every bad
+// request, but an unauthenticated flood can no longer turn each request
+// into a D1 write (quota-exhaustion DoS via security_events). First N
+// failures per IP+action per minute are logged in full; further failures
+// are counted, and exactly one summary row is written when the window
+// rolls over, so the audit signal is preserved without the write flood.
+// In-memory only, per isolate — same approximation as the ingest limiter.
+// IPs are used as sampling keys only and are never persisted.
+export interface AuthFailureSample {
+  /** True when this failure should be written as an individual event. */
+  log: boolean;
+  /** True when a suppressed burst just ended: write one summary event. */
+  flushSummary?: { count: number };
+}
+
+export function createAuthFailureSampler(opts: {
+  perIpPerMinute?: number; // default 5: first 5 failures/IP/action/minute logged individually
+  globalPerMinute?: number; // default 600: global cap on logged events/minute/isolate
+  windowMs?: number; // default 60_000
+} = {}) {
+  const perIp = new Map<string, { count: number; suppressed: number; windowStart: number }>();
+  let globalCount = 0;
+  let globalWindowStart = 0;
+  const perIpMax = opts.perIpPerMinute ?? 5;
+  const globalMax = opts.globalPerMinute ?? 600;
+  const windowMs = opts.windowMs ?? 60_000;
+  return {
+    check(key: string, now = Date.now()): AuthFailureSample {
+      if (now - globalWindowStart >= windowMs) {
+        globalWindowStart = now;
+        globalCount = 0;
+      }
+      const b = perIp.get(key);
+      if (!b || now - b.windowStart >= windowMs) {
+        // Window rolled over: if the previous window suppressed failures,
+        // emit exactly one summary event so the signal is not lost.
+        const summary = b && b.suppressed > 0 ? { count: b.suppressed } : undefined;
+        perIp.set(key, { count: 1, suppressed: 0, windowStart: now });
+        if (globalCount >= globalMax) return { log: false, flushSummary: summary };
+        globalCount += 1;
+        return { log: true, flushSummary: summary };
+      }
+      if (b.count < perIpMax && globalCount < globalMax) {
+        b.count += 1;
+        globalCount += 1;
+        return { log: true };
+      }
+      b.suppressed += 1;
+      return { log: false };
+    },
+    reset(): void {
+      perIp.clear();
+      globalCount = 0;
+      globalWindowStart = 0;
+    },
+  };
+}
+
+export const authFailureSampler = createAuthFailureSampler();
+
 export type LimitedJson =
   | { ok: true; body: Record<string, unknown> }
   | { ok: false; reason: 'too_large' | 'invalid_json' };

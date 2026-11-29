@@ -1,4 +1,4 @@
-# InboxPilot — Security Model (Phase 5.2)
+# InboxPilot — Security Model (Phase 5.2–5.3)
 
 Single operator credential (`ADMIN_TOKEN`, a Cloudflare Worker secret).
 There is no lesser-privileged authenticated role, no user database, and
@@ -80,7 +80,39 @@ persisted in D1 (`security_events`) and preserved across deploys.
   manager.
 - Ingest stays public by design (it is the product's intake channel)
   and stays rate-limited.
-- The OAuth callback has no `state` parameter (pre-existing gap, low
-  risk: the callback only accepts a one-time code from Google and stores
-  the resulting refresh token server-side). Fixing it needs an OAuth
-  re-consent flow and is a follow-up, not part of this phase.
+- The OAuth callback has no `state` parameter (reviewed in Phase 5.3,
+  `docs/SECURITY-REVIEW-5.3-B1.md`: login CSRF / account-binding CSRF,
+  CWE-352, Medium — the callback accepts any valid Google `code` with no
+  state value, cookie binding, expiry or one-time check, so a crafted
+  callback link clicked by the operator could swap the stored Google
+  refresh token for the attacker's account). The minimal patch (state +
+  HttpOnly cookie double-submit + single-use D1 record, 4 tests) is
+  specified but deliberately NOT applied before the freeze: it touches
+  the only path that writes `google_refresh_token`, and breaking
+  re-consent with no time to re-verify the live E2E flow would be worse
+  than the gap. Mitigations in force: operator rule — never open an
+  `/api/oauth/google/callback` link sent by anyone, only start the flow
+  yourself at `/api/oauth/google/start`; detection — every token
+  overwrite writes an `oauth_connected` audit event, so an event the
+  operator did not just trigger means the token was replaced (re-run the
+  flow to restore it). Post-freeze (Phase 5.4): implement the patch +
+  tests, then re-run the live E2E.
+
+## What Phase 5.3 changed (29 Nov 2026)
+
+- **Auth-failure log sampling (B2, patched).** Every failed admin call
+  used to write one `security_events` row unconditionally — a
+  quota-exhaustion DoS on a public URL. Now only the logging is sampled,
+  never the 401: first 5 failures per IP+action per minute log
+  individually, further failures are counted, and exactly one summary
+  row is written when the window rolls over (global cap 600 logged
+  events/minute per isolate). IPs are sampling keys only, never
+  persisted. The legitimate operator cannot be locked out — nothing
+  blocks requests. Tests 27–32 in `test/security.test.mjs`. Full review:
+  `docs/SECURITY-REVIEW-5.3-B2.md`.
+- **OAuth `state` (B1, documented, not patched)** — see the bullet above.
+- **Known follow-up (not in this patch):** `collectMetrics` full-scans
+  `security_events` (`SELECT id FROM security_events`, no LIMIT) on every
+  `GET /api/metrics`. The B2 patch bounds the table's growth, which
+  bounds the scan. Retention of `security_events` stays an operator
+  decision — no auto-deletion was added.

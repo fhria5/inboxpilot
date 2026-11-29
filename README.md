@@ -57,7 +57,7 @@ verification of every side effect.
   idempotent, `force:true` to rerun; kill switch returns 503; **no
   calendar/email side effects**) and `GET /api/tasks/:id/transitions`.
   Every transition is stored in `task_transitions` and audited.
-- **Tests**: 106/106 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
+- **Tests**: 112/112 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
   acceptance cases (normal meeting, deadline, relative dates, ambiguous date,
   missing duration, prompt injection, invalid Gemini JSON, duplicate email,
   Gemini timeout, empty email, oversized email, D1 persistence) + 16 Phase 3
@@ -314,7 +314,7 @@ the embedded copy stays in sync). Realistic data appears only in automated
 tests, never in production.
 
 ### Tests & viewport verification
-- `npm test`: **106/106 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 26 security incl. 7 new Phase 5.2 fail-closed auth tests + 7 dashboard),
+- `npm test`: **112/112 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 32 security incl. 7 Phase 5.2 fail-closed auth tests + 6 Phase 5.3 B2 log-sampling tests + 7 dashboard),
   `tsc --noEmit` clean.
 - Playwright (Chromium) against local `wrangler dev` with real D1 data:
   **desktop 1440×900** — no horizontal overflow, metrics render real
@@ -433,7 +433,7 @@ direct tunnel, so API calls were fulfilled with live data fetched via
 curl — layout, CSS, and JS are the real deployed files).
 
 ### Tests
-`npm test`: **106/106 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 26 security incl. 7 new Phase 5.2 fail-closed auth tests + 7 dashboard), `tsc --noEmit` clean. New tests cover: missing
+`npm test`: **112/112 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 32 security incl. 7 Phase 5.2 fail-closed auth tests + 6 Phase 5.3 B2 log-sampling tests + 7 dashboard), `tsc --noEmit` clean. New tests cover: missing
 and invalid admin credentials rejected (both modes), protected kill
 switch and approval operations, correct state after clarification /
 policy denial / approval requirement, no completion before verification,
@@ -513,6 +513,57 @@ login states. Existing Phase 1–5.1 tests were updated to the new model
 (test harnesses authenticate by default) and still pass. No migration was
 added; existing D1 data is preserved.
 
+## Phase 5.3 — GitHub Sync, Final Security Review & Submission Readiness (29 Nov 2026)
+
+### 1. Auth-failure log sampling (B2 — patched, tests 27–32)
+Phase 5.2 made every failed admin call write one `security_events` row
+unconditionally, so any unauthenticated client could turn each request
+into a D1 write — a quota-exhaustion DoS on the public URL (~100,000
+rows/day, the free-tier ceiling, burns the request + D1-write quotas for
+everyone). Phase 5.3 samples only the **logging**, never the 401
+(`src/lib/security/ratelimit.ts` `createAuthFailureSampler`,
+`src/lib/security/admin.ts` `logAuthFailureSampled` /
+`logUnprotectedAdminSampled`, `src/index.ts` `adminGate`):
+first 5 failures per IP+action per minute log individually, further
+failures are counted and exactly one summary row is written when the
+window rolls over (global cap 600 logged events/minute per isolate).
+The IP is a sampling key only and is never persisted; the legitimate
+operator cannot be locked out (nothing blocks requests). New tests 27–32
+in `test/security.test.mjs` pin the bounds (100 unauthenticated requests
+→ ≤ 6 rows), per-IP independence, the global budget, fail-closed
+behaviour under flood, and window rollover with its summary row. Known
+follow-up (not in this patch): `collectMetrics` full-scans
+`security_events` (`SELECT id FROM security_events`, no LIMIT); the
+flood patch bounds the table's growth, which bounds the scan.
+Retention of `security_events` stays an operator decision — no
+auto-deletion was added.
+
+### 2. OAuth callback `state` (B1 — reviewed, documented, NOT patched)
+Full review in [`docs/SECURITY-REVIEW-5.3-B1.md`](docs/SECURITY-REVIEW-5.3-B1.md):
+the callback accepts any valid Google `code` with no `state` value,
+no cookie binding, no expiry and no one-time check (login CSRF /
+account-binding CSRF, CWE-352, Medium — an attacker who gets the
+operator to click a crafted callback link could swap the stored Google
+refresh token for their own account's). The minimal patch (state +
+HttpOnly cookie double-submit + single-use D1 record, 4 tests) is
+specified in the review doc but was **deliberately not applied before
+the freeze**: it touches the only path that writes
+`google_refresh_token`, and a bug there would break re-consent with no
+time to re-verify the live E2E flow. Mitigations in force: operator
+rule — never open an `/api/oauth/google/callback` link sent by anyone,
+only start the flow yourself at `/api/oauth/google/start`; detection —
+every token overwrite writes an `oauth_connected` audit event, so an
+event the operator did not just trigger means the token was replaced
+(re-run the flow to restore it). Post-freeze (Phase 5.4): implement the
+patch + tests, then re-run the live E2E.
+
+### 3. Demo plan
+Timed 2:57 plan (7 scenes, all 14 required elements) in
+[`docs/DEMO-PLAN-5.3.md`](docs/DEMO-PLAN-5.3.md) — sandbox only, the
+DEMO.md sample email, no secrets on screen, honest about sandbox vs
+live. Recording + YouTube Public upload are owner actions; the video URL
+placeholder is `DEMO_VIDEO_URL_PENDING` until the real URL exists.
+
 ## Pre-submission hardening — gap-closure Phase 1 (28 Nov 2026)
 
 Audit-only gap review (`docs/GAP-AUDIT.md`, 21 gaps G-01–G-21, no Critical).
@@ -549,8 +600,10 @@ no digest, no redesign, no architecture change:
   untouched; tasks that already have verification records are unaffected.
 
 Regression tests 13–22 in `test/adversarial.test.mjs` pin the exact probe
-cases from the audit. Suite: **106/106 pass**, `tsc` clean. Not deployed,
-not pushed — awaiting owner approval.
+cases from the audit. Suite: **112/112 pass** (106 at the time of the
+batch, +6 Phase 5.3 B2 tests), `tsc` clean. Deployed 29 Nov 2026 as part
+of the Phase 5.2 bundle (deployment `44b78d90`); branch push still pending
+(owner action — see the submission checklist).
 
 ## Agentware Readiness Audit (28 Nov 2026)
 
@@ -587,7 +640,7 @@ Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 106/106, no keys needed (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit + 26 security + 7 dashboard)
+npm test                                   # 112/112, no keys needed (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit + 32 security + 7 dashboard)
 npx wrangler d1 create inboxpilot-db       # copy the database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # your own Gemini key (optional: dry-run/fallback works without it)
@@ -620,4 +673,4 @@ binding attached.
 
 - Worker: https://inboxpilot.fahriannor07.workers.dev
 - Repo: https://github.com/fhria5/inboxpilot
-- Demo video (≤3 min, one full unattended run): _to be recorded by the owner — script in [`docs/DEMO.md`](docs/DEMO.md)_
+- Demo video (≤3 min, one full unattended run): `DEMO_VIDEO_URL_PENDING` — to be recorded by the owner; timed plan in [`docs/DEMO-PLAN-5.3.md`](docs/DEMO-PLAN-5.3.md), script in [`docs/DEMO.md`](docs/DEMO.md)

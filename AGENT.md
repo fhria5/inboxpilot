@@ -64,7 +64,7 @@ verifies every side effect by reading it back.
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 106/106, no keys needed
+npm test                                   # 112/112, no keys needed
 npx wrangler d1 create inboxpilot-db       # copy database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # optional: deterministic fallback works without it
@@ -112,4 +112,5 @@ create an OAuth client with redirect URI
   time ranges are flagged; invalid minutes (`10:60`) are rejected; `1.5 jam`
   parses to 90 minutes; the deterministic fallback is schema-validated;
   `metrics.tasks.received` is the true status count; a bare `executed`
-  audit row no longer verifies a task. Suite: 106/106 tests, `tsc` clean.
+  audit row no longer verifies a task. Suite: 112/112 tests (106 at the
+  time of the batch, +6 Phase 5.3 B2 tests), `tsc` clean.

@@ -13,6 +13,7 @@ import { buildSandboxAdapters } from '../src/lib/exec/adapters.ts';
 import { setKillSwitch } from '../src/lib/safety.ts';
 import { canSetTaskStatus, effectiveStatusOf } from '../src/lib/agent/stateMachine.ts';
 import { verifyAuditChain } from '../src/lib/security/audit-chain.ts';
+import { authFailureSampler } from '../src/lib/security/ratelimit.ts';
 import { collectMetrics } from '../src/lib/security/monitor.ts';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -170,6 +171,10 @@ class FakeD1 {
 
 // ---- Helpers ----------------------------------------------------------------
 function makeEnv(mode = 'sandbox', extra = {}) {
+  // Phase 5.3, B2: reset the module-level auth-failure sampler per test
+  // (fresh state, like the fresh FakeD1) so a refused call asserted as
+  // logged cannot be suppressed by earlier tests exhausting its bucket.
+  authFailureSampler.reset();
   return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', EXECUTION_MODE: mode, ADMIN_TOKEN: 'test-admin-token', ...extra };
 }
 
