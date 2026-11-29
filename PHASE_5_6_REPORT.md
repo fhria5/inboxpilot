@@ -173,3 +173,37 @@ push, no secrets exposed, nothing fabricated.
 ## F. Final verdict
 
 **BLOCKED — OPERATOR ACTION REQUIRED**
+
+---
+
+## ADDENDUM — 29 Nov 2026 ~12:20 WITA: PUSH SUCCEEDED
+
+Section A above is superseded. The branch IS on GitHub now.
+
+- **How:** `git push` from the sandbox cannot work (no credentials).
+  The operator entered a fresh classic GitHub PAT (`repo` scope) via
+  the Secure Vault; the stored token now authenticates the
+  `custom.github` connector (dry-run read check passed). A new helper,
+  `scripts/gh_push_branch.py`, pushed the branch through the GitHub
+  REST API (Git Data API): all 11 local commits replayed in order
+  with the same messages, authors, committers and dates, parented on
+  remote `main` @ `cc9a0cd`, then created
+  `refs/heads/phase-5-2-branding-security`. No force push, no token in
+  any command or log.
+- **Remote head:** `a7f0925c56f2272ebefc7fda9b40acbb52ff7a30` (remote
+  branch list + 12-commit history verified via the public API:
+  `cc9a0cd` + the 11 Phase 5.2–5.6 commits, messages matching local).
+- **Verification:** 5 sample files (README.md, docs/SUBMISSION.md,
+  PHASE_5_6_REPORT.md, wrangler.toml, src/dashboard.ts) — live blob
+  SHAs MATCH local. **PUSH: PASS.**
+- **Important:** API-created commits get NEW SHAs (same content,
+  different commit IDs). Local HEAD is still `1ac7d5c`; the remote
+  branch head is `a7f0925`. **Never `git push`/`git pull` this branch
+  from the local clone** — future pushes (e.g. the demo-URL doc
+  update) go through `scripts/gh_push_branch.py`, which replays only
+  new commits on top of the remote head (state in `.push-state.json`).
+- **Remaining blockers (updated):** push DONE. Left: (1) record +
+  upload the demo, send the URL to Muse → docs updated, committed,
+  pushed via the API script; (2) submit the form before 1 Dec 02:00
+  WITA; (3) delete `fhria5/inbox-sentinel` (owner only, after the
+  branch is verified — it now is).
