@@ -95,9 +95,10 @@ Two test bugs found and fixed during the run (both in the tests, not the product
 ## 7. Git commit and push status
 
 - Local branch: `feature/6.1-action-risk-preview` (forked from submission-branch HEAD `2a834fb`).
-- Commits on the branch: (to be filled after push).
-- Remote push: via the parameterized `scripts/gh_push_branch.py` (`--branch feature/6.1-action-risk-preview --base-ref phase-5-2-branding-security --base-local 2a834fb... --base-remote 535d8e8f...`).
+- Local commits: `5a36ac5` (feature implementation + docs), `d0b801c` (push-script arg-parse fix), plus this report update.
+- Remote push: `scripts/gh_push_branch.py --branch feature/6.1-action-risk-preview --base-ref phase-5-2-branding-security --base-local 2a834fb... --base-remote 535d8e8f...` → **PUSH: PASS**. Remote branch head `1ac4e1d5`, all 5 verify files MATCH (README, SUBMISSION, PHASE_5_6_REPORT, wrangler.toml, dashboard.ts). State in `.push-state-feature-6.1-action-risk-preview.json`.
 - The submission branch is untouched: no commit, no merge, no push to `phase-5-2-branding-security` in this work.
+- **Open question resolved during this work:** the repo's default branch is `main` (verified via the GitHub API read check), and `main` is still at `cc9a0cd` (pre-5.2). If the judges clone the default branch, they see code without Phases 5.2–6.0 and without 6.1. Before the submission, the operator must either merge the submission branch into `main` or change the default branch — that decision is outside this feature's scope.
 
 ## 8. Safe to include in the hackathon demo?
 
