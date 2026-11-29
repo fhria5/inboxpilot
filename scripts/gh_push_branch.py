@@ -27,8 +27,21 @@ Then create or PATCH the branch ref, and verify (ref SHA + sample file
 blob SHAs against local).
 
 Usage:
-  python3 gh_push_branch.py [--dry-run]
+  python3 gh_push_branch.py [--dry-run] [--branch NAME] [--base-ref REF]
+      [--base-local SHA] [--base-remote SHA]
     --dry-run : read-only checks (repo, refs, local commits) — no writes
+    --branch NAME : branch to push (default: phase-5-2-branding-security)
+    --base-ref REF : remote base ref for a first push (default: main)
+    --base-local SHA : local fork point; commits after it are replayed
+      (default: cc9a0cd, the main head the submission branch forked from)
+    --base-remote SHA : expected remote head of --base-ref, used for the
+      safety check (default: same as --base-local)
+  A feature branch forks from the submission branch, so it is pushed with
+  e.g. --branch feature/6.1-action-risk-preview --base-ref
+  phase-5-2-branding-security --base-local <fork-point-local-sha>
+  --base-remote <submission-branch-remote-head>. State is tracked per
+  branch in .push-state.json (default branch) or
+  .push-state-<branch>.json (other branches).
 
 No secret is stored in this file. The credential reaches the request only
 through dynamic_credentials.add_surrogate_to_request.
@@ -47,13 +60,30 @@ from dynamic_credentials import add_surrogate_to_request, read_json_response
 API = "https://api.github.com"
 OWNER = "fhria5"
 REPO = "inboxpilot"
-BRANCH = "phase-5-2-branding-security"
+DEFAULT_BRANCH = "phase-5-2-branding-security"
+BRANCH = DEFAULT_BRANCH
 BASE_REF = "main"
 CONNECTION = "custom.github"
 ALLOWED_HOSTS = ["api.github.com"]
 REPO_DIR = os.path.expanduser("~/workspace/inboxpilot")
 BASE_LOCAL = "cc9a0cd"
-STATE_FILE = os.path.join(REPO_DIR, ".push-state.json")
+BASE_REMOTE = BASE_LOCAL
+
+
+def _arg_value(name, default):
+    for a in sys.argv[1:]:
+        if a.startswith(name + "="):
+            return a[len(name) + 1:]
+    return default
+
+
+def state_file_for(branch):
+    if branch == DEFAULT_BRANCH:
+        return os.path.join(REPO_DIR, ".push-state.json")
+    safe = branch.replace("/", "-")
+    return os.path.join(REPO_DIR, ".push-state-%s.json" % safe)
+
+
 VERIFY_FILES = ["README.md", "docs/SUBMISSION.md", "PHASE_5_6_REPORT.md",
                 "wrangler.toml", "src/dashboard.ts"]
 
@@ -155,6 +185,12 @@ def replay(commits, parent_sha, parent_tree):
 
 
 def main():
+    global BRANCH, BASE_REF, BASE_LOCAL, BASE_REMOTE
+    BRANCH = _arg_value("--branch", DEFAULT_BRANCH)
+    BASE_REF = _arg_value("--base-ref", "main")
+    BASE_LOCAL = _arg_value("--base-local", "cc9a0cd")
+    BASE_REMOTE = _arg_value("--base-remote", BASE_LOCAL)
+    STATE_FILE = state_file_for(BRANCH)
     dry_run = "--dry-run" in sys.argv
 
     print("== read check: repo ==")
@@ -191,10 +227,10 @@ def main():
     else:
         status, ref = api("GET", "/repos/%s/%s/git/ref/heads/%s" % (OWNER, REPO, BASE_REF))
         base_sha = ref["object"]["sha"]
-        print("main head:", base_sha)
-        if not base_sha.startswith(BASE_LOCAL):
-            raise RuntimeError("remote main moved: %s does not start with local base %s — abort"
-                               % (base_sha, BASE_LOCAL))
+        print("%s head:" % BASE_REF, base_sha)
+        if not base_sha.startswith(BASE_REMOTE):
+            raise RuntimeError("remote %s moved: %s does not start with expected base %s — abort"
+                               % (BASE_REF, base_sha, BASE_REMOTE))
         _, base_commit = api("GET", "/repos/%s/%s/git/commits/%s" % (OWNER, REPO, base_sha))
         parent_sha, parent_tree = base_sha, base_commit["tree"]["sha"]
         print("base tree:", parent_tree)

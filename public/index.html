@@ -1579,6 +1579,53 @@ function approvalCardHtml(approval, task) {
     "</div>";
 }
 
+/* ================= Feature 6.1: Action Risk Preview ================= */
+/* Deterministic, read-only panel shown BEFORE the Approve button.
+ * Verified facts (actions, targets, conflicts — from the stored plan,
+ * extraction, and the read-only conflict check) are rendered separately
+ * from the rule-based risk classification, which is never presented as
+ * verified fact. A failed preview load renders the fallback, never a
+ * broken dialog. */
+function riskPill(level) {
+  const map = { low: "green", medium: "amber", high: "red", unknown: "" };
+  const label = { low: "LOW", medium: "MEDIUM", high: "HIGH", unknown: "UNKNOWN" }[level] || String(level || "UNKNOWN").toUpperCase();
+  return '<span class="pill ' + (map[level] || "") + '">' + escapeHtml(label) + "</span>";
+}
+function renderRiskPreview(preview) {
+  if (!preview) {
+    return '<div class="callout amber"><b>Pratinjau risiko tidak tersedia.</b> Panel tidak memuat — approval tetap mengikuti alur biasa (terikat payload, kedaluwarsa 24 jam, sekali pakai).</div>';
+  }
+  const overallCls = preview.overall_risk === "low" ? "green" : preview.overall_risk === "medium" ? "amber" : preview.overall_risk === "high" ? "red" : "";
+  let html = '<div class="callout ' + overallCls + '"><b>Risiko keseluruhan: </b>' + riskPill(preview.overall_risk) + " " + escapeHtml(preview.overall_reason || "") + "</div>";
+  if (preview.plan_summary) html += '<p style="font-size:14px;color:var(--muted)">Plan: ' + escapeHtml(preview.plan_summary) + "</p>";
+  if (preview.actions && preview.actions.length) {
+    html += '<ol class="trace">' + preview.actions.map((a) => {
+      return '<li><div class="trace-body">' +
+        '<div class="trace-tool">' + escapeHtml(a.label || a.tool) + " " + riskPill(a.risk) + "</div>" +
+        '<div class="trace-meta">' + escapeHtml(a.target || "") + "</div>" +
+        '<div style="font-size:13px">' + escapeHtml(a.changes || "") + "</div>" +
+        '<div class="trace-meta">Reversibilitas: ' + escapeHtml(a.reversibility || "") + " — " + escapeHtml(a.reversibility_note || "") + (a.verified ? "" : " · <b>Belum terverifikasi</b>") + "</div>" +
+        "</div></li>";
+    }).join("") + "</ol>";
+  } else {
+    html += '<p style="font-size:14px">Tidak ada aksi yang direncanakan.</p>';
+  }
+  const c = preview.conflicts || {};
+  if (c.status === "checked") {
+    html += '<div class="callout ' + (c.events && c.events.length ? "red" : "green") + '"><b>Konflik kalender: </b>' + escapeHtml(c.reason || "") +
+      (c.events && c.events.length ? "<br>" + c.events.map((e) => "• " + escapeHtml(e.title) + " (" + escapeHtml(e.start_datetime) + "–" + escapeHtml(e.end_datetime) + ")").join("<br>") : "") + "</div>";
+  } else {
+    html += '<div class="callout amber"><b>Konflik kalender: belum dinilai.</b> ' + escapeHtml(c.reason || "Tidak dapat diperiksa sebelum eksekusi.") + "</div>";
+  }
+  if (preview.will_not_do && preview.will_not_do.length) {
+    html += '<div style="font-size:13px;color:var(--muted)"><b>Yang TIDAK akan dilakukan:</b><ul style="margin:4px 0 0 18px">' + preview.will_not_do.map((w) => "<li>" + escapeHtml(w) + "</li>").join("") + "</ul></div>";
+  }
+  const ap = preview.approval || {};
+  html += '<p style="font-size:13px;color:var(--muted)">Approval: ' + (ap.required ? "wajib" : "tidak wajib") + " · terikat payload · sekali pakai · kedaluwarsa " + escapeHtml(ap.expires_in || "24 jam") + ". " + escapeHtml(ap.note || "") + "</p>";
+  html += '<p style="font-size:12px;color:var(--muted)">Fakta (aksi, target, konflik) berasal dari plan &amp; email tersimpan. Level risiko dan reversibilitas adalah klasifikasi aturan deterministik — bukan fakta terverifikasi.</p>';
+  return html;
+}
+
 /* ================= Component 6: TaskDetailPanel ================= */
 const taskDlg = $("taskDialog");
 async function openTaskDetail(taskId) {
@@ -1587,12 +1634,15 @@ async function openTaskDetail(taskId) {
   body.innerHTML = loadingBlock("Memuat detail task…");
   if (!taskDlg.open) taskDlg.showModal();
   try {
-    const [tRes, tr, ex, ap, rec] = await Promise.all([
+    const [tRes, tr, ex, ap, rec, rp] = await Promise.all([
       call("GET", "/api/tasks/" + encodeURIComponent(taskId)),
       call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/transitions"),
       call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/executions"),
       call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/approval"),
       call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/recovery"),
+      /* Feature 6.1: read-only preview — a failed load must not block
+         the dialog; renderRiskPreview shows the fallback instead. */
+      call("GET", "/api/tasks/" + encodeURIComponent(taskId) + "/risk-preview"),
     ]);
     const task = tRes && tRes.task;
     if (!task) { body.innerHTML = errorBlock("Task tidak ditemukan", "ID task tidak ada di backend."); return; }
@@ -1601,6 +1651,7 @@ async function openTaskDetail(taskId) {
     const verifications = (ex && ex.verifications) || [];
     const approval = (ap && ap.approval_request) || null;
     const recovery = (rec && rec.recovery) || null;
+    const riskPreview = (rp && rp.preview) || null;
     const ext = task.extraction || null;
     const plan = task.plan || null;
     const cls = task.classification || null;
@@ -1619,6 +1670,7 @@ async function openTaskDetail(taskId) {
       (plan && plan.clarification_questions && plan.clarification_questions.length ? '<div class="callout amber"><b>Butuh klarifikasi:</b><br>' + plan.clarification_questions.map(escapeHtml).join("<br>") + "</div>" : "") +
       '<h3 style="font-size:15px;margin:18px 0 8px">Alur Agen</h3><div id="dlgPipeline"></div>' +
       '<h3 style="font-size:15px;margin:18px 0 8px">Jejak Eksekusi</h3><div id="dlgTrace"></div>' +
+      '<h3 style="font-size:15px;margin:18px 0 8px">Pratinjau Risiko</h3><div id="dlgRiskPreview"></div>' +
       '<h3 style="font-size:15px;margin:18px 0 8px">Approval</h3><div id="dlgApproval"></div>' +
       '<div class="row"><button type="button" class="btn primary" id="dlgApproveBtn">Approve</button>' +
       '<button type="button" class="btn" id="dlgRejectBtn">Reject</button>' +
@@ -1627,6 +1679,7 @@ async function openTaskDetail(taskId) {
       (recovery ? '<div class="callout cyan" style="margin-top:12px"><b>Recovery:</b> ' + recovery.executions + " eksekusi · " + recovery.verifications + " verifikasi · " + recovery.uncertain.length + " tidak pasti · aman dilanjutkan: <b>" + (recovery.safe_to_resume ? "ya" : "tidak") + "</b></div>" : "");
     renderPipelineInto($("dlgPipeline"), task, transitions, executions, verifications, approval);
     $("dlgTrace").innerHTML = renderExecutionTrace(executions, verifications);
+    $("dlgRiskPreview").innerHTML = renderRiskPreview(riskPreview);
     $("dlgApproval").innerHTML = approvalCardHtml(approval, task);
     const show = (d) => showJson($("dlgPre"), d);
     $("dlgApproveBtn").addEventListener("click", async () => {

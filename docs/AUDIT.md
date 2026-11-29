@@ -267,3 +267,17 @@ behaviour, live Google re-consent, live E2E against the hardened code.
 Deployment needs separate explicit authorization after the submission;
 the live Worker (v29) still runs the old callback (B1 open there).
 Full record: `docs/OAUTH-HARDENING-6.0.md`, `PHASE_6_0_REPORT.md`.
+
+## Feature 6.1 — Action Risk Preview (29 Nov 2026, feature branch only)
+
+Branch `feature/6.1-action-risk-preview`, NOT merged into the submission
+branch. Read-only dashboard panel before approval: exact actions (same
+materialization as the executor), targets, conflicts checked read-only
+via existing adapters, deterministic risk levels (LOW/MEDIUM/HIGH/
+UNKNOWN), reversibility, will-NOT-do list, approval guarantees. New
+endpoint `GET /api/tasks/:id/risk-preview` (operator token, no execution,
+no approval creation, no D1 writes). 15 new tests
+(`test/risk-preview.test.mjs`); full suite 157/157, tsc clean. HIGH is
+unreachable from the real 3-tool set — it exists only as a fail-closed
+guard for unknown tools. Merge into the submission branch is a separate
+decision after the submission. Full record: `FEATURE_6_1_REPORT.md`.

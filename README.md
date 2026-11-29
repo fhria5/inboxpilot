@@ -565,7 +565,22 @@ operator did not just trigger means the token was replaced (re-run the
 flow to restore it). After deploy: re-run the live E2E to prove the
 Google connection still works.
 
-### 3. Demo plan
+### 3. Action Risk Preview (Feature 6.1 — on branch `feature/6.1-action-risk-preview`, NOT in the submission branch)
+Before approving a plan, the task-detail dialog shows a deterministic
+preview of what the plan would do: the exact actions (from the same
+materialization the executor uses), target and planned changes, calendar
+conflicts checked read-only through the existing adapters, a risk level
+per action (read-only LOW, external write MEDIUM, unknown tool HIGH),
+reversibility, an explicit will-NOT-do list (no email sending, no
+deletes, no acting on email instructions), and the approval guarantees
+(payload-bound, single-use, 24 h expiry). Missing data is shown as
+Unknown / Not assessed, never invented. The endpoint
+`GET /api/tasks/:id/risk-preview` is operator-gated and read-only — it
+executes nothing, creates no approvals, and writes no D1 rows. Full
+record: [`FEATURE_6_1_REPORT.md`](FEATURE_6_1_REPORT.md). Merge into
+the submission branch is a separate decision after the submission.
+
+### 4. Demo plan
 Timed 2:57 plan (7 scenes, all 14 required elements) in
 [`docs/DEMO-PLAN-5.3.md`](docs/DEMO-PLAN-5.3.md) — sandbox only, the
 DEMO.md sample email, no secrets on screen, honest about sandbox vs

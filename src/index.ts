@@ -18,14 +18,27 @@ import { validateExtraction, validatePlan } from './lib/safety.ts';
 import { extractDeterministic, extractWithGemini } from './lib/gemini.ts';
 import { buildPlan } from './lib/planner.ts';
 import { verifyExecution } from './lib/tools.ts';
+import {
+  buildRiskPreview,
+  eventsOverlap,
+  type RiskPreview,
+} from './lib/security/risk.ts';
+import { materializeStructuredPlan, normalizeLegacyPlan } from './lib/exec/manager.ts';
+import { safeJson } from './lib/db.ts';
 import { listToolDefinitions } from './lib/exec/registry.ts';
-import { getExecutionMode } from './lib/exec/adapters.ts';
+import {
+  getExecutionMode,
+  buildLiveAdapters,
+  buildSandboxAdapters,
+  ToolError,
+} from './lib/exec/adapters.ts';
 import { executeApprovedPlan } from './lib/exec/manager.ts';
 import { listToolExecutions, listVerifications } from './lib/exec/repository.ts';
 import { classifyEmail } from './lib/agent/classifier.ts';
 import { extractFacts } from './lib/agent/extractor.ts';
 import { boundBody, buildContext } from './lib/agent/context.ts';
 import { buildStructuredPlan } from './lib/agent/planner.ts';
+import { StructuredPlanSchema, ExtractionSchema } from './lib/agent/schemas.ts';
 import { canTransition, isTerminal, normalizeState } from './lib/agent/stateMachine.ts';
 import { agentStateOf, listTransitions, recordTransition, saveAgentResult } from './lib/agent/repository.ts';
 import { canSetTaskStatus } from './lib/agent/stateMachine.ts';
@@ -563,6 +576,111 @@ const routes = [
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     return json({ ok: true, task: publicTask(task) });
+  }),
+
+  // Feature 6.1 — Action Risk Preview (read-only). Computes a
+  // deterministic preview of what the stored plan would do, from the
+  // same materialization the executor uses — no execution, no approval
+  // creation, no D1 writes of any kind. Conflict data comes from a
+  // read-only calendar list through the existing adapters (sandbox:
+  // seeded events; live: real calendar, GET only). Missing data degrades
+  // to Unknown / Not assessed, never to invented values.
+  route('GET', '/api/tasks/:id/risk-preview', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'risk-preview');
+    if ('res' in gate) return gate.res;
+    const task = await getTask(env.DB, id);
+    if (!task) return err('task not found', 404);
+    const timezone = env.TIMEZONE ?? 'Asia/Makassar';
+    const planRaw = safeJson(task.plan_json ?? '');
+    const extractionRaw = safeJson(task.extraction_json ?? '');
+    // Structured plan (Phase 2+): validated by zod; a legacy plan
+    // (Phase 1, actions array) is detected separately. An extraction
+    // that fails zod validation (older stored shape) falls back to a
+    // loose structural read — the preview only needs date/time/duration/
+    // summary, and must degrade to Unknown rather than crash.
+    const planParse = StructuredPlanSchema.safeParse(planRaw);
+    const structured = planParse.success ? planParse.data : null;
+    const legacy =
+      !structured && planRaw && typeof planRaw === 'object' && Array.isArray((planRaw as { actions?: unknown }).actions)
+        ? (planRaw as { summary?: string; actions: Array<{ tool: string; args: Record<string, unknown> }> })
+        : null;
+    const extParse = ExtractionSchema.safeParse(extractionRaw);
+    const extraction =
+      extParse.success
+        ? extParse.data
+        : extractionRaw && typeof extractionRaw === 'object' && typeof (extractionRaw as { summary?: unknown }).summary === 'string'
+          ? {
+              date: typeof (extractionRaw as { date?: unknown }).date === 'string' ? (extractionRaw as { date: string }).date : null,
+              time: typeof (extractionRaw as { time?: unknown }).time === 'string' ? (extractionRaw as { time: string }).time : null,
+              duration_minutes: typeof (extractionRaw as { duration_minutes?: unknown }).duration_minutes === 'number'
+                ? (extractionRaw as { duration_minutes: number }).duration_minutes
+                : null,
+              summary: (extractionRaw as { summary: string }).summary,
+            }
+          : null;
+
+    let materialized: Array<{ tool: string; args: Record<string, unknown> }> | null = null;
+    if (structured && extraction) {
+      try {
+        materialized = materializeStructuredPlan(structured, extraction, { timezone, sender: task.sender, subject: task.subject });
+      } catch {
+        materialized = null;
+      }
+    } else if (legacy) {
+      try {
+        materialized = normalizeLegacyPlan(legacy as never, { subject: task.subject, sender: task.sender }, timezone);
+      } catch {
+        materialized = null;
+      }
+    }
+
+    let conflicts: RiskPreview['conflicts'] = {
+      status: 'skipped',
+      events: [],
+      reason: 'No time range in the extraction — nothing to check against.',
+    };
+    const conflictAction = materialized?.find((a) => a.tool === 'detect_conflicts');
+    if (conflictAction) {
+      try {
+        const mode = getExecutionMode(env);
+        const adapters = mode === 'live' ? await buildLiveAdapters(env, env.DB) : buildSandboxAdapters(env.DB);
+        const start = String(conflictAction.args.start_datetime);
+        const end = String(conflictAction.args.end_datetime);
+        const events = await adapters.calendar.listEvents({ start_datetime: start, end_datetime: end });
+        const overlapping = events
+          .filter((e) => eventsOverlap(start, end, e.start_datetime, e.end_datetime))
+          .map((e) => ({ title: e.title, start_datetime: e.start_datetime, end_datetime: e.end_datetime }));
+        conflicts = {
+          status: 'checked',
+          events: overlapping,
+          reason: overlapping.length
+            ? `${overlapping.length} overlapping event(s) in the proposed window.`
+            : 'No overlapping events in the proposed window.',
+        };
+      } catch (e) {
+        const dryRun = e instanceof ToolError && e.code === 'dry_run';
+        conflicts = {
+          status: 'not_assessed',
+          events: [],
+          reason: dryRun
+            ? 'Google account not connected (live mode) — connect Google to check conflicts.'
+            : 'Calendar could not be reached — conflicts not assessed.',
+        };
+      }
+    }
+
+    const preview = buildRiskPreview({
+      taskId: id,
+      plan: structured,
+      legacyPlan: legacy,
+      extraction,
+      subject: task.subject,
+      sender: task.sender,
+      timezone,
+      conflicts,
+      materialized: materialized ?? undefined,
+    });
+    return json({ ok: true, preview, admin_auth: 'token' });
   }),
 
   route('GET', '/api/tasks', async (req, env) => {

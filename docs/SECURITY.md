@@ -18,6 +18,7 @@ no session cookie. The dashboard token lives in browser memory only
 | Read tasks (`GET /api/tasks`, `/api/tasks/:id`) | Operator token |
 | Read executions / transitions (`GET …/executions`, `…/transitions`) | Operator token |
 | Read approval / recovery (`GET …/approval`, `…/recovery`) | Operator token |
+| Read risk preview (`GET /api/tasks/:id/risk-preview`) | Operator token (Feature 6.1: read-only, no execution, no approval creation, no D1 writes) |
 | Read audit (`GET /api/audit`, `/api/audit/verify`) | Operator token |
 | Read metrics (`GET /api/metrics`) | Operator token |
 | Read security events (`GET /api/security/events`) | Operator token |
