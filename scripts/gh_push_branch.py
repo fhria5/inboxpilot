@@ -71,9 +71,12 @@ BASE_REMOTE = BASE_LOCAL
 
 
 def _arg_value(name, default):
-    for a in sys.argv[1:]:
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
         if a.startswith(name + "="):
             return a[len(name) + 1:]
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
     return default
 
 
