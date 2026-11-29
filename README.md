@@ -515,28 +515,31 @@ added; existing D1 data is preserved.
 
 ## Phase 5.3 — GitHub Sync, Final Security Review & Submission Readiness (29 Nov 2026)
 
-### 1. Auth-failure log sampling (B2 — patched, tests 27–32)
+### 1. Auth-failure log sampling (B2 — patched, durable D1-gated, tests 27–32)
 Phase 5.2 made every failed admin call write one `security_events` row
 unconditionally, so any unauthenticated client could turn each request
 into a D1 write — a quota-exhaustion DoS on the public URL (~100,000
 rows/day, the free-tier ceiling, burns the request + D1-write quotas for
-everyone). Phase 5.3 samples only the **logging**, never the 401
-(`src/lib/security/ratelimit.ts` `createAuthFailureSampler`,
-`src/lib/security/admin.ts` `logAuthFailureSampled` /
-`logUnprotectedAdminSampled`, `src/index.ts` `adminGate`):
-first 5 failures per IP+action per minute log individually, further
-failures are counted and exactly one summary row is written when the
-window rolls over (global cap 600 logged events/minute per isolate).
-The IP is a sampling key only and is never persisted; the legitimate
-operator cannot be locked out (nothing blocks requests). New tests 27–32
-in `test/security.test.mjs` pin the bounds (100 unauthenticated requests
-→ ≤ 6 rows), per-IP independence, the global budget, fail-closed
-behaviour under flood, and window rollover with its summary row. Known
-follow-up (not in this patch): `collectMetrics` full-scans
-`security_events` (`SELECT id FROM security_events`, no LIMIT); the
-flood patch bounds the table's growth, which bounds the scan.
-Retention of `security_events` stays an operator decision — no
-auto-deletion was added.
+everyone). The first Phase 5.3 fix sampled in memory (per-IP buckets);
+it passed locally (112/112) but **failed its live verification** — a
+20-request burst still wrote 20 rows, because Worker isolates do not
+reliably persist between requests on the live edge. It was removed and
+replaced by a durable gate (`src/lib/security/admin.ts`
+`hasRecentAuthLog` + `logAuthFailureSampled` /
+`logUnprotectedAdminSampled`, `src/index.ts` `adminGate`): before
+logging, one SELECT checks the latest 50 rows of that event type; the
+first failure of each action in a 10-minute window logs, later failures
+of the same action are suppressed (worst case across all 23 gated
+endpoints: ~330 rows/day). The 401 itself is never sampled, the
+operator cannot be locked out, and IPs are never persisted (nor even
+read on the failure path). New tests 27–32 in `test/security.test.mjs`
+pin the bounds (100 unauthenticated requests → exactly 1 row),
+per-action independence, window rollover, fail-closed behaviour under
+flood, and the unprotected path. Known follow-up (not in this patch):
+`collectMetrics` full-scans `security_events` (`SELECT id FROM
+security_events`, no LIMIT); the flood patch bounds the table's growth,
+which bounds the scan. Retention of `security_events` stays an operator
+decision — no auto-deletion was added.
 
 ### 2. OAuth callback `state` (B1 — reviewed, documented, NOT patched)
 Full review in [`docs/SECURITY-REVIEW-5.3-B1.md`](docs/SECURITY-REVIEW-5.3-B1.md):

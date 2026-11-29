@@ -17,7 +17,6 @@
 // are logged as security events (auth_failure / admin_unprotected).
 // The warning clears only when ADMIN_TOKEN is genuinely configured.
 import { logSecurityEvent } from './monitor.ts';
-import { authFailureSampler } from './ratelimit.ts';
 
 export type AdminAuthMode = 'token' | 'blocked';
 
@@ -81,42 +80,60 @@ export async function logUnprotectedAdmin(
   });
 }
 
-/** Sampled variants (Phase 5.3, B2): bound the D1 writes from failed admin
- *  calls so a flood cannot exhaust the platform quotas. The 401 itself is
- *  untouched — only the logging is sampled. First failures per IP+action
- *  log individually; a suppressed burst produces exactly one summary row
- *  when its window rolls over. The IP is a sampling key only and is never
- *  persisted. */
+/** Sampled variants (Phase 5.3, B2, durable): bound the D1 writes from
+ *  failed admin calls so a flood cannot exhaust the platform quotas.
+ *  The gate is the D1 table itself, not in-memory state — Worker isolates
+ *  do not reliably persist between requests on the live edge, so an
+ *  in-memory sampler cannot bound production writes (verified live
+ *  29 Nov 2026: a 20-request burst wrote 20 rows). Rule: the first
+ *  failure of each action in a 10-minute window logs; later failures
+ *  of the same action in the window are suppressed (worst case across
+ *  all 23 gated endpoints: ~2 rows per 10 minutes, ~330 rows/day).
+ *  The 401 itself is untouched — only the logging is sampled. The IP
+ *  is never persisted. On a logging-lookup error we log (fail-open for
+ *  the audit signal; if D1 is down the insert fails anyway, so this
+ *  cannot amplify a flood). */
+const AUTH_FAILURE_LOG_WINDOW_MS = 10 * 60_000;
+
+async function hasRecentAuthLog(db: D1Database, eventType: string, action: string): Promise<boolean> {
+  try {
+    const rows = (
+      await db
+        .prepare('SELECT detail, created_at FROM security_events WHERE event_type = ? ORDER BY created_at DESC LIMIT 50')
+        .bind(eventType)
+        .all<{ detail: string; created_at: string }>()
+    ).results ?? [];
+    const now = Date.now();
+    // The row belongs to this action iff the detail starts with the action
+    // followed by ': ' (auth_failure) or ' ' (admin_unprotected). The
+    // trailing separator matters: 'kill-switch' must not match a
+    // 'kill-switch:read' row.
+    return rows.some(
+      (r) =>
+        (r.detail?.startsWith(`${action}: `) || r.detail?.startsWith(`${action} `)) &&
+        now - Date.parse(r.created_at) < AUTH_FAILURE_LOG_WINDOW_MS,
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function logAuthFailureSampled(
   db: D1Database,
-  ip: string,
+  _ip: string,
   action: string,
   detail = '',
 ): Promise<void> {
-  const s = authFailureSampler.check(`${ip}:${action}`);
-  if (s.flushSummary) {
-    await logSecurityEvent(db, {
-      eventType: 'auth_failure',
-      severity: 'medium',
-      detail: `${action}: ${s.flushSummary.count} further failed attempts suppressed in 60s window`,
-    });
-  }
-  if (s.log) await logAuthFailure(db, action, detail);
+  if (await hasRecentAuthLog(db, 'auth_failure', action)) return;
+  await logAuthFailure(db, action, detail);
 }
 
 export async function logUnprotectedAdminSampled(
   db: D1Database,
-  ip: string,
+  _ip: string,
   action: string,
   detail = '',
 ): Promise<void> {
-  const s = authFailureSampler.check(`${ip}:${action}`);
-  if (s.flushSummary) {
-    await logSecurityEvent(db, {
-      eventType: 'admin_unprotected',
-      severity: 'medium',
-      detail: `${action}: ${s.flushSummary.count} further attempts suppressed in 60s window`,
-    });
-  }
-  if (s.log) await logUnprotectedAdmin(db, action, detail);
+  if (await hasRecentAuthLog(db, 'admin_unprotected', action)) return;
+  await logUnprotectedAdmin(db, action, detail);
 }

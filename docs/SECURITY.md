@@ -100,15 +100,17 @@ persisted in D1 (`security_events`) and preserved across deploys.
 
 ## What Phase 5.3 changed (29 Nov 2026)
 
-- **Auth-failure log sampling (B2, patched).** Every failed admin call
+- **Auth-failure log sampling (B2, patched, durable).** Every failed admin call
   used to write one `security_events` row unconditionally — a
-  quota-exhaustion DoS on a public URL. Now only the logging is sampled,
-  never the 401: first 5 failures per IP+action per minute log
-  individually, further failures are counted, and exactly one summary
-  row is written when the window rolls over (global cap 600 logged
-  events/minute per isolate). IPs are sampling keys only, never
-  persisted. The legitimate operator cannot be locked out — nothing
-  blocks requests. Tests 27–32 in `test/security.test.mjs`. Full review:
+  quota-exhaustion DoS on a public URL. The first Phase 5.3 fix sampled in
+  memory; it passed locally but **failed its live verification** (a
+  20-request burst wrote 20 rows — Worker isolates do not reliably persist
+  between requests). It was removed and replaced by a durable gate: the
+  first failure of each action in a 10-minute window logs (one SELECT
+  against the D1 table itself), later failures of the same action are
+  suppressed (~330 rows/day worst case across all 23 endpoints). The 401
+  is never sampled; the operator cannot be locked out; IPs are never
+  persisted. Tests 27–32 in `test/security.test.mjs`. Full review:
   `docs/SECURITY-REVIEW-5.3-B2.md`.
 - **OAuth `state` (B1, documented, not patched)** — see the bullet above.
 - **Known follow-up (not in this patch):** `collectMetrics` full-scans

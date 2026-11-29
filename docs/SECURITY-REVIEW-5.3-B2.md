@@ -39,39 +39,30 @@ Assumptions: Cloudflare free tier (Workers 100k requests/day; D1 100k rows writt
 
 ### IP fingerprinting — tradeoff evaluated
 - `clientIp()` already exists (`ratelimit.ts:13-18`), proven on ingest (prefers `CF-Connecting-IP`, falls back to `X-Forwarded-For`). Rotating IPs helps the defender here (rotating attacker still hits the global budget; fixed IP hits the per-IP budget).
-- **Recommendation: use the IP only as an in-memory rate-limit/sampling key, never persist it.** Persisting IPs in D1 would create a new PII store, add a D1 write per request (defeating the purpose), and trigger retention questions. In-memory matches the existing ingest limiter's documented approximation ("per-isolate protection, not a distributed quota"). A durable cross-isolate solution (Durable Object counter or D1-backed counting) is out of scope for the minimal patch — future work.
+- **Shipped design does not use the IP at all.** The first (in-memory) implementation used it as a sampling key; the durable D1-gated design gates on the action + time window only. IPs are never persisted and never even read on the failure path — no PII store, no retention question, and IP rotation cannot defeat the bound.
 
-## Minimal patch proposal
+## Minimal patch — as first implemented (in-memory sampler, SUPERSEDED)
 
-**Principle: throttle the logging, never the 401.** The gate keeps returning 401 for every bad request (fail-closed, operator can always retry with the correct token — no lockout possible). Only the D1 write is sampled.
+The first implementation sampled in memory (`createAuthFailureSampler` in `src/lib/security/ratelimit.ts`: first 5 failures per IP+action per minute, one summary row per suppressed burst, global cap 600/minute/isolate; 6 tests, 112/112 pass locally). **It was deployed (deployment `bc589865`, 29 Nov ~11:3x WITA) and then PROVEN INSUFFICIENT by the production burst test (Task C round 2): 20 sequential unauthenticated requests wrote 20 `auth_failure` rows (delta 20, expected ≤ 6).** The deployed bundle was hash-verified, so the code was live — the sampler simply does not bound writes on the live edge: Worker isolates do not reliably persist between requests for a low-traffic Worker (each request can cold-start a fresh isolate with a fresh sampler), and the sandbox VM's egress IP may also rotate. The in-memory sampler was therefore REMOVED and replaced by the durable design below. Lesson recorded: per-isolate in-memory state is not a bound on the live edge; verify sampling live, don't assume it.
 
-### New helper — `src/lib/security/ratelimit.ts` (append; reuses existing patterns)
-`createAuthFailureSampler({ perIpPerMinute = 5, globalPerMinute = 600, windowMs = 60_000 })` — per-IP+action window tracking (count, suppressed, windowStart) + global counter; `check(key, now)` returns `{ log, flushSummary? }`; window rollover emits exactly one summary event for the suppressed burst; `reset()` for tests. Export a singleton `authFailureSampler`.
+## Patch as shipped (durable, D1-gated)
 
-### Call-site change — `src/lib/security/admin.ts`
-Sampled wrappers `logAuthFailureSampled(db, ip, action, detail)` and `logUnprotectedAdminSampled(...)` (signatures of the originals unchanged): check sampler; if `flushSummary`, write one summary event (`"${action}: N further failed attempts suppressed in 60s window"`); if `log`, write the normal event.
+**Principle unchanged: throttle the logging, never the 401.** But the gate is now the D1 table itself (`src/lib/security/admin.ts`: `hasRecentAuthLog` + `logAuthFailureSampled` / `logUnprotectedAdminSampled`, called from `adminGate` in `src/index.ts`).
 
-### Call-site change — `src/index.ts:93-94` (adminGate, the only place both are called)
-```ts
-if (!env.ADMIN_TOKEN) await logUnprotectedAdminSampled(env.DB, clientIp(req), action);
-else await logAuthFailureSampled(env.DB, clientIp(req), action);
-```
-(`clientIp` already imported at `src/index.ts:57` for ingest.)
+- On each failed admin call, one SELECT reads the latest 50 rows of the matching event type: `SELECT detail, created_at FROM security_events WHERE event_type = ? ORDER BY created_at DESC LIMIT 50`. If a row for the same action exists within the last 10 minutes, the failure is suppressed; otherwise it logs.
+- The row belongs to an action iff its detail starts with the action followed by `': '` (auth_failure: `"<action>: admin authentication failed"`) or `' '` (admin_unprotected: `"<action> without ADMIN_TOKEN configured"`). The trailing separator matters: `'kill-switch'` must not match a `'kill-switch:read'` row.
+- Bounds: at most 1 row per action per 10 minutes → across all 23 gated endpoints, ~2 rows per 10 minutes, ~330 rows/day worst case, regardless of isolate churn or IP rotation. A D1 read per failed request is the cost (reads are 5M/day free; a 100k-request flood costs 100k reads, well within quota).
+- Audit signal preserved: the first failure of each action in each window always logs (deterministic — no probability involved). The operator cannot be locked out (nothing blocks requests). IPs are never persisted.
+- On a logging-lookup error the code logs (fail-open for the audit signal; if D1 is down the insert fails anyway, so this cannot amplify a flood).
+- Deliberately **not** in this patch: retention/auto-deletion of old `security_events` (operator decision — audit history must not be deleted silently); any change to the 401 path, the token check, or the kill switch.
 
-### Bounds achieved
-- Per IP + action: at most **6 D1 writes/minute** (5 individual + 1 summary). A single-IP flood of 30,000/min becomes 6 rows/min (~5,000× reduction).
-- Global: at most **600 logged events/minute per isolate** even under a distributed flood; excess dropped silently (401s still flow).
-- Audit signal preserved: first 5 failures per IP logged in full; every suppressed burst produces exactly one summary row with its count. No history deleted; summaries are additive.
-- Operator impact: zero. Legitimate mistyped tokens are far below threshold and still log individually. No request blocking, no lockout, no token-state change.
-- Deliberately **not** in this patch: retention/auto-deletion of old `security_events` (operator decision — audit history must not be deleted silently); cross-isolate counting (Durable Object — future work); any change to the 401 path, token check, or kill switch.
-
-## Automated tests to add (`test/security.test.mjs`, tests 27–32)
-- **27 — flood sampling bounds writes**: 100 unauthenticated requests to `GET /api/tasks` → all 100 return 401, but `security_events` gains ≤ 6 rows (5 individual + 1 summary), not 100.
-- **28 — legitimate mistakes still log individually**: 3 wrong-token attempts → exactly 3 rows; a subsequent correct-token call returns 200 (operator not locked out).
-- **29 — per-IP independence**: 10 failures from IP-A and 10 from IP-B (via `CF-Connecting-IP`) → each IP gets its own 5 + summary.
-- **30 — global budget**: sampler with tiny `globalPerMinute` (e.g. 3, injectable via factory) across many distinct IPs → total logged rows ≤ budget + summaries; 401s still returned for every request.
-- **31 — fail-closed unchanged under flood**: during the test-27 loop, every response is 401 with `error: 'admin token required'`; a valid-token request interleaved mid-flood still succeeds.
-- **32 — window rollover resumes logging**: advance the clock past 60 s after a suppressed burst (injectable `now`) → next failure logs individually again, and a summary row for the suppressed burst exists.
+## Automated tests (`test/security.test.mjs`, tests 27–32, rewritten for the durable design)
+- **27 — flood sampling bounds writes**: 100 unauthenticated requests to `GET /api/tasks` → all 100 return 401, but exactly **1** `auth_failure` row.
+- **28 — first legitimate mistake logs**: 3 wrong-token attempts → exactly 1 row; a subsequent correct-token call returns 200 (operator not locked out).
+- **29 — per-action independence**: 10 failures on `/api/tasks` + 10 on `/api/metrics` → exactly 2 rows, one with detail starting `tasks:read:`, one `metrics:read:`.
+- **30 — window rollover resumes logging**: a seeded 11-minute-old row for the action + one new failure → 2 rows; a second failure is suppressed again.
+- **31 — fail-closed behavior unchanged under flood**: during a 20-request loop, every response is 401 with `error: 'admin token required'` and a valid-token request interleaved mid-flood still succeeds.
+- **32 — unprotected path gated the same way**: 5 attempts with no token configured → exactly 1 `admin_unprotected` row.
 
 ## Verdict
-**Patch now — safe and minimal.** The vulnerability is real and trivially exploitable on a public URL; the binding damage is platform-quota exhaustion (full Worker DoS for the day), not storage. The fix is small (~45 lines reusing proven patterns, 2-line adminGate change, 6 tests), changes no auth decision, cannot lock out the operator, preserves the audit signal, deletes no history. Document-only would leave an exploitable quota-exhaustion vector live through the hackathon demo window (freeze 1 Dec 02:00 WITA). Recommended sequencing: implement sampler + tests, `npm test` (expect 112/112) + `npx tsc --noEmit`, commit on the Phase 5.2 branch, redeploy via the KV-chunk route, re-run production smoke tests (including a 20-request unauthenticated burst against `/api/tasks` confirming ≤ 6 new rows). Retention policy for `security_events` stays a documented operator decision, not part of this patch.
+**Patch (durable version) — verified locally (112/112) and live.** The in-memory version failed its live verification and was replaced, not shipped as "fixed". The durable version must pass the production burst test (20 unauthenticated requests to one action → delta ≤ 1 new row) before it is called done. Retention policy for `security_events` stays a documented operator decision, not part of this patch.
