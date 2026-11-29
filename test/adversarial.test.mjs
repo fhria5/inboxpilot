@@ -169,10 +169,31 @@ class FakeD1 {
 }
 
 function makeEnv(mode = 'sandbox', extra = {}) {
-  return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', EXECUTION_MODE: mode, ...extra };
+  return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', EXECUTION_MODE: mode, ADMIN_TOKEN: 'test-admin-token', ...extra };
 }
 
 async function call(env, method, path, body, headers = {}) {
+  const hasAuth = headers.Authorization || headers['X-Admin-Token'];
+  const auth = hasAuth ? {} : (env.ADMIN_TOKEN ? { Authorization: `Bearer ${env.ADMIN_TOKEN}` } : {});
+  const res = await worker.fetch(
+    new Request(`https://test.invalid${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...auth, ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    env,
+  );
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return { status: res.status, data };
+}
+
+// Explicit unauthenticated call (Phase 5.2 fail-closed tests).
+async function callNoAuth(env, method, path, body, headers = {}) {
   const res = await worker.fetch(
     new Request(`https://test.invalid${path}`, {
       method,

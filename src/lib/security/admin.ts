@@ -1,59 +1,73 @@
-// Admin authentication (Phase 5.1 audit fix).
+// Admin authentication (Phase 5.2: fail closed).
 //
-// Root cause found by the audit: `requireAdmin` in killswitch.ts returned
-// `{ ok: true, unprotected: true }` whenever ADMIN_TOKEN was not configured,
-// so the kill-switch mutation endpoint was unauthenticated in that case —
-// and approve / reject / approval-requests / recover / execute had NO
-// server-side authentication at all, only a same-origin header check
-// (which non-browser clients do not send, and which proves origin, not
-// operator identity). The dashboard warning "admin_unprotected (medium)"
-// + "admin tanpa token" was the honest surface of exactly this.
+// Rule: ADMIN_TOKEN is REQUIRED for every admin/operator operation.
+//   - ADMIN_TOKEN configured  -> Bearer token or X-Admin-Token must match
+//     (constant-time comparison). Missing or wrong credentials -> 401.
+//   - ADMIN_TOKEN not configured -> 401 "admin token is not configured".
+//     There is no unauthenticated fallback in ANY mode. The deployed
+//     Worker is production, and EXECUTION_MODE (sandbox/live) only selects
+//     which Google adapters run — sandbox data is isolated D1 data, never
+//     a real account — it never changes who may call admin operations.
+//     The Phase 5.1 "unprotected_sandbox" allowance was removed in
+//     Phase 5.2: on a public URL it let anyone approve, execute and flip
+//     the kill switch with no credential at all.
 //
-// Rule (mode-aware, explicit):
-//   - ADMIN_TOKEN configured  -> Bearer / X-Admin-Token must match.
-//     Missing or wrong credentials -> 401.
-//   - No token + mode sandbox -> allowed, but flagged
-//     `unprotected_sandbox`. Every such call logs an `admin_unprotected`
-//     security event and the response carries
-//     `admin_auth: 'unprotected_sandbox'`, so the demo keeps working while
-//     the insecurity stays visible. Sandbox is the default mode and the
-//     only mode in which this is possible.
-//   - No token + mode live    -> 401 "admin token required in live mode".
-//     Sandbox can never silently become production: live mode without a
-//     token refuses every admin operation.
-//
-// The warning must NOT be removed until ADMIN_TOKEN is genuinely configured
-// and verified; the dashboard keeps showing "admin tanpa token" until then.
-import { getExecutionMode } from '../exec/adapters.ts';
+// The dashboard warning "admin_unprotected" is driven by real backend
+// state: GET /api/health reports admin_configured, and failed admin calls
+// are logged as security events (auth_failure / admin_unprotected).
+// The warning clears only when ADMIN_TOKEN is genuinely configured.
 import { logSecurityEvent } from './monitor.ts';
 
-export type AdminAuthMode = 'token' | 'unprotected_sandbox' | 'blocked';
+export type AdminAuthMode = 'token' | 'blocked';
 
 export type AdminAuthResult =
   | { ok: true; mode: 'token'; unprotected?: false }
-  | { ok: true; mode: 'unprotected_sandbox'; unprotected: true }
   | { ok: false; status: number; error: string; mode: 'blocked' };
+
+/** Constant-time string comparison over UTF-8 bytes (no early exit on
+ *  content, so the comparison time does not leak how much matched). */
+export function safeEqual(a: string, b: string): boolean {
+  const ab = new TextEncoder().encode(a);
+  const bb = new TextEncoder().encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
+}
 
 export function requireAdminAuth(
   req: Request,
   env: { ADMIN_TOKEN?: string; EXECUTION_MODE?: string },
 ): AdminAuthResult {
   const token = env.ADMIN_TOKEN;
-  if (token) {
-    const header = req.headers.get('Authorization') ?? '';
-    const xToken = req.headers.get('X-Admin-Token') ?? '';
-    const provided = header.startsWith('Bearer ') ? header.slice(7) : xToken;
-    if (provided && provided === token) return { ok: true, mode: 'token' };
-    return { ok: false, status: 401, error: 'admin token required', mode: 'blocked' };
+  if (!token) {
+    return { ok: false, status: 401, error: 'admin token is not configured', mode: 'blocked' };
   }
-  if (getExecutionMode(env) === 'live') {
-    return { ok: false, status: 401, error: 'admin token required in live mode', mode: 'blocked' };
-  }
-  return { ok: true, mode: 'unprotected_sandbox', unprotected: true };
+  const header = req.headers.get('Authorization') ?? '';
+  const xToken = req.headers.get('X-Admin-Token') ?? '';
+  const provided = header.startsWith('Bearer ') ? header.slice(7) : xToken;
+  if (provided && safeEqual(provided, token)) return { ok: true, mode: 'token' };
+  return { ok: false, status: 401, error: 'admin token required', mode: 'blocked' };
 }
 
-/** Log an unprotected admin call (sandbox, no token) as a security event.
- *  Best-effort: logging must never break the request it reports on. */
+/** Log a failed admin call with a configured token (wrong or missing
+ *  credentials) as a security event. Best-effort: logging must never
+ *  break the request it reports on. */
+export async function logAuthFailure(
+  db: D1Database,
+  action: string,
+  detail = '',
+): Promise<void> {
+  await logSecurityEvent(db, {
+    eventType: 'auth_failure',
+    severity: 'medium',
+    detail: `${action}: admin authentication failed${detail ? ` — ${detail}` : ''}`,
+  });
+}
+
+/** Log an admin attempt while no ADMIN_TOKEN is configured (real backend
+ *  state, not a guess). Best-effort: logging must never break the
+ *  request it reports on. */
 export async function logUnprotectedAdmin(
   db: D1Database,
   action: string,
@@ -62,6 +76,6 @@ export async function logUnprotectedAdmin(
   await logSecurityEvent(db, {
     eventType: 'admin_unprotected',
     severity: 'medium',
-    detail: `${action} without ADMIN_TOKEN configured (sandbox)${detail ? ` — ${detail}` : ''}`,
+    detail: `${action} without ADMIN_TOKEN configured${detail ? ` — ${detail}` : ''}`,
   });
 }

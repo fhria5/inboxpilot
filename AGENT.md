@@ -8,7 +8,7 @@ verifies every side effect by reading it back.
 
 ## Identity
 
-- **Name:** InboxPilot (dashboard brand: INBOX SENTINEL)
+- **Name:** InboxPilot — Autonomous Inbox Operations Agent
 - **Platform:** Cloudflare-only — Workers + Static Assets + D1 + Secrets.
   No VPS, no Docker, no always-on process.
 - **Live:** https://inboxpilot.fahriannor07.workers.dev
@@ -64,14 +64,15 @@ verifies every side effect by reading it back.
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 96/96, no keys needed
+npm test                                   # 106/106, no keys needed
 npx wrangler d1 create inboxpilot-db       # copy database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # optional: deterministic fallback works without it
+npx wrangler secret put ADMIN_TOKEN        # REQUIRED since Phase 5.2: any strong random value; the dashboard login uses it
 npx wrangler deploy
 ```
 
-Then open the Worker URL → ingest a test email → Agent Run → Approve →
+Then open the Worker URL → enter the admin token in the header field → ingest a test email → Agent Run → Approve →
 Execute → Verify. Without a Google OAuth token, Execute runs dry-run and
 Verify honestly reports "not verified". To wire real Google execution,
 create an OAuth client with redirect URI
@@ -96,11 +97,14 @@ create an OAuth client with redirect URI
   and live `get_email` only reads emails the agent itself ingested.
 - The deterministic fallback parses only HH:MM times and relative dates;
   explicit dates ("29 November 2026") and bare hours ("jam 10") need Gemini.
-- Read endpoints (`GET /api/tasks`, `/api/audit`, `/api/metrics`) are
-  unauthenticated; they expose operational data but no secrets.
+- All endpoints except `/api/health` (minimal), `/` (dashboard shell),
+  `/api/ingest` (rate-limited intake) and the OAuth flow require
+  `ADMIN_TOKEN` (Phase 5.2, fail closed).
 - The audit chain is tamper-evident, not immutable — no external anchoring.
-- Admin operations require `ADMIN_TOKEN` when configured; without it,
-  sandbox allows them but flags and logs every call, and live refuses them.
+- Admin operations require `ADMIN_TOKEN`, always (Phase 5.2, fail
+  closed): without a configured token every sensitive endpoint refuses
+  with 401, in every execution mode. The token is entered in the
+  dashboard header field and kept in browser memory only.
 - Ingest is rate-limited (30 requests/minute per IP, 429 with `Retry-After`)
   and capped at 64 KB per request body (413).
 - Phase 1 hardening (28 Nov 2026, `docs/GAP-AUDIT.md`): "minggu depan" no
@@ -108,4 +112,4 @@ create an OAuth client with redirect URI
   time ranges are flagged; invalid minutes (`10:60`) are rejected; `1.5 jam`
   parses to 90 minutes; the deterministic fallback is schema-validated;
   `metrics.tasks.received` is the true status count; a bare `executed`
-  audit row no longer verifies a task. Suite: 96/96 tests, `tsc` clean.
+  audit row no longer verifies a task. Suite: 106/106 tests, `tsc` clean.

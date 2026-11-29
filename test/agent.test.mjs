@@ -108,15 +108,16 @@ class FakeD1 {
   }
 }
 
+// Phase 5.2: tests authenticate by default (the operator token).
 function makeEnv() {
-  return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar' };
+  return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', ADMIN_TOKEN: 'test-admin-token' };
 }
 
 async function call(env, method, path, body) {
   const res = await worker.fetch(
     new Request(`https://test.invalid${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(env.ADMIN_TOKEN ? { Authorization: `Bearer ${env.ADMIN_TOKEN}` } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
     env,

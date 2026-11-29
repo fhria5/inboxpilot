@@ -5,7 +5,8 @@ calendar conflicts, creates calendar events, and prepares **draft** replies —
 without ever sending email automatically.
 
 > **Provenance (honest note for judges).** This is a fresh, in-window
-> reimplementation of the Inbox Sentinel design, written from scratch during
+> reimplementation of the earlier inbox-agent design (the pre-kickoff
+> Inbox Sentinel project), written from scratch during
 > the Agentware 72-hour window (kickoff 28 Nov 2026 02:00 WITA, freeze 1 Dec
 > 2026 02:00 WITA). The design was reused; every source file in this repo was
 > newly written in the window. The earlier Inbox Sentinel project
@@ -56,7 +57,7 @@ verification of every side effect.
   idempotent, `force:true` to rerun; kill switch returns 503; **no
   calendar/email side effects**) and `GET /api/tasks/:id/transitions`.
   Every transition is stored in `task_transitions` and audited.
-- **Tests**: 96/96 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
+- **Tests**: 106/106 pass (`npm test`) — 8 Phase 1 unit tests + 12 Agent Core
   acceptance cases (normal meeting, deadline, relative dates, ambiguous date,
   missing duration, prompt injection, invalid Gemini JSON, duplicate email,
   Gemini timeout, empty email, oversized email, D1 persistence) + 16 Phase 3
@@ -173,10 +174,10 @@ sync. Activation pauses tasks in `planned`/`awaiting_approval`
 (status → `blocked`, prior status saved in a `recovery_records` entry);
 deactivation restores them. Activation/deactivation are audited.
 `POST /api/admin/kill-switch` requires `ADMIN_TOKEN` (Worker secret,
-`Authorization: Bearer` or `X-Admin-Token`) when configured — 401 otherwise.
-When no token is configured the endpoint still works but logs a security
-event; that is a documented insecure default for single-user demo
-deployments. A completed external side effect cannot be reversed.
+`Authorization: Bearer` or `X-Admin-Token`) — 401 otherwise. Phase 5.2
+is fail closed: without a configured token every admin operation is
+refused, in every execution mode. A completed external side effect cannot
+be reversed.
 
 ### 5. Recovery engine (`src/lib/security/recovery.ts`)
 On workflow restart: retrieves task state, execution records, and
@@ -233,12 +234,14 @@ All existing data and migrations are preserved.
 - `executeActions` called directly (not via HTTP) defaults to a trusted
   internal approval context; the HTTP route always supplies the real
   approval state.
-- The admin endpoint is unprotected when `ADMIN_TOKEN` is not configured.
+- Admin operations are fail closed (Phase 5.2): `ADMIN_TOKEN` must be
+  configured as a Worker secret and presented on every sensitive call.
 - The audit chain is tamper-evident, not immutable; no external anchoring.
-- No authentication on read endpoints (`GET /api/tasks`, `/api/audit`,
-  `/api/metrics`) — they expose operational data but no secrets.
+- All read endpoints (`GET /api/tasks`, `/api/audit`, `/api/metrics`,
+  …) require `ADMIN_TOKEN` (Phase 5.2); only `/api/health` (minimal)
+  and `/api/ingest` (rate-limited intake) stay public.
 
-## Phase 5 — Premium UI Design (INBOX SENTINEL Operations Center)
+## Phase 5 — Premium UI Design (InboxPilot Operations Center)
 
 Full dashboard redesign in `public/index.html` (single file, vanilla
 HTML/CSS/JS, zero external dependencies — no CDN, no fonts, no libraries).
@@ -311,7 +314,7 @@ the embedded copy stays in sync). Realistic data appears only in automated
 tests, never in production.
 
 ### Tests & viewport verification
-- `npm test`: **96/96 pass** (74 from Phases 1–5.1 + 12 new adversarial/audit tests in `test/adversarial.test.mjs`, added by the Agentware readiness audit, + 10 Phase 1 hardening regression tests in the same file),
+- `npm test`: **106/106 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 26 security incl. 7 new Phase 5.2 fail-closed auth tests + 7 dashboard),
   `tsc --noEmit` clean.
 - Playwright (Chromium) against local `wrangler dev` with real D1 data:
   **desktop 1440×900** — no horizontal overflow, metrics render real
@@ -430,8 +433,7 @@ direct tunnel, so API calls were fulfilled with live data fetched via
 curl — layout, CSS, and JS are the real deployed files).
 
 ### Tests
-`npm test`: **96/96 pass** (74 existing + 12 new adversarial tests in
-`test/adversarial.test.mjs` + 10 Phase 1 hardening regression tests in the same file), `tsc --noEmit` clean. New tests cover: missing
+`npm test`: **106/106 pass** (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit/Phase 5.1 + 26 security incl. 7 new Phase 5.2 fail-closed auth tests + 7 dashboard), `tsc --noEmit` clean. New tests cover: missing
 and invalid admin credentials rejected (both modes), protected kill
 switch and approval operations, correct state after clarification /
 policy denial / approval requirement, no completion before verification,
@@ -443,6 +445,73 @@ sandbox after deploy: ingest → agent-run (READY, Gemini) → approve
 VERIFIED) → verify (`verified: true`, status `verified`); a second run
 with a conflicting slot correctly blocked the write and verified only
 what landed; a vague email correctly persisted `needs_clarification`.
+
+## Phase 5.2 — Branding Consolidation & Security Hardening (29 Nov 2026)
+
+Branding decision (owner, 29 Nov 2026): the product is **InboxPilot** —
+tagline "Autonomous Inbox Operations Agent". The dashboard brand
+INBOX SENTINEL is retired from all user-facing screens (header, sidebar,
+browser title, meta description, favicon monogram IS → IP, README,
+docs). The earlier Inbox Sentinel project stays named only where it is
+historical fact (the provenance note in this README and the submission
+checklist's "delete the old repo" item). Technical identifiers, database
+tables, migration files and audit history were NOT renamed.
+
+### 1. Admin authentication — fail closed (the `admin_unprotected` fix)
+Phase 5.1 left a deliberate hole: without `ADMIN_TOKEN`, sandbox mode
+allowed every admin operation unauthenticated (flagged + logged, but
+allowed) on a public URL. Phase 5.2 removes the allowance entirely
+(`src/lib/security/admin.ts`, `requireAdminAuth`):
+- `ADMIN_TOKEN` set → `Bearer` / `X-Admin-Token` must match, compared in
+  constant time (`safeEqual`); missing or wrong → **401**.
+- No token → **401** "admin token is not configured", in **every**
+  execution mode. Sandbox mode only selects simulated Google adapters
+  (isolated D1 data, never a real account); it never changes who may call.
+- The same-origin backstop (`checkSameOrigin`) was removed with the
+  allowance: a Bearer token kept in browser memory (never a cookie)
+  cannot be attached by a cross-origin page, so token auth alone is the
+  gate. This also fixes the Android-Chrome Origin mismatch that used to
+  break the dashboard's own Approve button.
+- Failed admin calls are logged as security events (`auth_failure` when
+  a token is configured, `admin_unprotected` when none is), so the
+  dashboard warning reflects real backend state. `GET /api/health`
+  reports `admin_configured` + `mode` (public, minimal) for the login
+  screen; the warning clears only when a token is genuinely configured.
+
+### 2. Authorization matrix (enforced server-side, `docs/SECURITY.md`)
+Public: `GET /api/health` (minimal), `GET /` (dashboard shell),
+`POST /api/ingest` (rate-limited intake), OAuth start/callback.
+Everything else requires the token: all task/audit/metrics/security
+reads (`GET /api/tasks`, `/api/tasks/:id`, `/api/tasks/:id/executions`,
+`/api/tasks/:id/transitions`, `/api/tasks/:id/approval`,
+`/api/tasks/:id/recovery`, `/api/audit`, `/api/audit/verify`,
+`/api/metrics`, `/api/security/events`, `/api/tools`,
+`/api/execution/mode`), the agent pipeline (`POST …/extract`, `…/plan`,
+`…/agent-run`, `…/verify`), and all admin mutations (`…/approve`,
+`…/approval-requests`, `…/reject`, `…/recover`, `…/execute`,
+`POST /api/admin/kill-switch`). Single operator credential: there is no
+lesser-privileged authenticated role, so 403 is reserved for state
+errors (e.g. execute without a valid approval). Secret values are never
+returned by any endpoint. Unexpected server errors return a generic
+"internal error" (detail goes to the Worker log only).
+
+### 3. Dashboard login gate (`public/index.html`)
+The dashboard fetches `/api/health` first. If no token is configured it
+shows a locked screen ("ADMIN_TOKEN belum dikonfigurasi"). Otherwise it
+asks for the token in the header field (Enter reloads); a 401 shows
+"Token admin salah" instead of an eternal loading skeleton. The token is
+still memory-only — no `localStorage`/`sessionStorage` (enforced by
+`test/dashboard.test.mjs`).
+
+### Tests
+New Phase 5.2 cases in `test/security.test.mjs`: fail-closed matrix
+sweep (every sensitive endpoint, both modes, no token → 401), wrong
+token → 401, valid token → 200, public health exposes no sensitive data,
+frontend source contains no admin secret, API responses never contain
+secret values, auth failures are recorded as security events, dashboard
+login states. Existing Phase 1–5.1 tests were updated to the new model
+(test harnesses authenticate by default) and still pass. No migration was
+added; existing D1 data is preserved.
 
 ## Pre-submission hardening — gap-closure Phase 1 (28 Nov 2026)
 
@@ -480,7 +549,7 @@ no digest, no redesign, no architecture change:
   untouched; tasks that already have verification records are unaffected.
 
 Regression tests 13–22 in `test/adversarial.test.mjs` pin the exact probe
-cases from the audit. Suite: **96/96 pass**, `tsc` clean. Not deployed,
+cases from the audit. Suite: **106/106 pass**, `tsc` clean. Not deployed,
 not pushed — awaiting owner approval.
 
 ## Agentware Readiness Audit (28 Nov 2026)
@@ -491,7 +560,7 @@ Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs
 - **Safety bonuses: all four verified** — Guardrails (allowlist, default-deny policy, injection quarantine, no `gmail.send`), Live Monitoring (dashboard + `/api/metrics`), Kill Switch (two D1 scopes, mid-run blocking verified live), Audit Trail (SHA-256 hash chain, `GET /api/audit/verify`).
 - **Adversarial tests:** 10 mandatory cases run live (sandbox) and in `test/adversarial.test.mjs` — malicious instructions, attachment injection (attack surface absent by design: attachments are never ingested), conflicting instructions, duplicates, invalid dates, Gmail API failure, calendar conflicts, expired OAuth (dry-run), repeated tool failures, kill switch mid-execution. All pass.
 - **Bugs found live by the audit and fixed:** (1) a Gemini `duration_minutes` flag quarantined an otherwise complete meeting email — extraction now normalizes duration-only flags (`normalizeExtraction` in `src/lib/agent/extractor.ts`); (2) the deterministic extractor silently picked the first of two conflicting times — now flags `conflicting_times`; (3) a hallucinated duration of 121560 minutes is clamped to null.
-- **Known gaps (not fixed — see audit for reasoning):** no Gmail inbox polling (ingest is manual/API; live `get_email` only reads ingested tasks; adding `gmail.readonly` would need a new OAuth scope + re-consent); human approval is required for every write (by design — the safety bonus depends on it); the deterministic fallback parses only HH:MM times and relative dates (explicit dates and bare hours need Gemini); read endpoints are unauthenticated; `ADMIN_TOKEN` is not yet configured (reminder set for the owner). Fixed in the Phase 1 hardening batch (28 Nov): G-03 "minggu depan", G-04 two-range conflicts, G-05 invalid minutes, G-06 decimal durations, G-07 ingest rate limit + size cap, G-14 metric label, G-17 legacy `/verify` fallback — see the section above.
+- **Known gaps (not fixed — see audit for reasoning):** no Gmail inbox polling (ingest is manual/API; live `get_email` only reads ingested tasks; adding `gmail.readonly` would need a new OAuth scope + re-consent); human approval is required for every write (by design — the safety bonus depends on it); the deterministic fallback parses only HH:MM times and relative dates (explicit dates and bare hours need Gemini). Fixed in the Phase 1 hardening batch (28 Nov): G-03 "minggu depan", G-04 two-range conflicts, G-05 invalid minutes, G-06 decimal durations, G-07 ingest rate limit + size cap, G-14 metric label, G-17 legacy `/verify` fallback — see the section above. Phase 5.2 (29 Nov) closed the remaining auth gaps: all read endpoints now require `ADMIN_TOKEN`, and admin access fails closed when no token is configured.
 
 ## Security bonus (+4, per Agentware brief)
 
@@ -506,7 +575,8 @@ Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs
 - **Kill switch** — two scopes in D1 (`kill_switch_state` + legacy
   `settings.kill_switch`): account blocks new task execution, execution
   blocks new side effects; activation pauses awaiting tasks, deactivation
-  restores them. Admin mutation requires `ADMIN_TOKEN` when configured.
+  restores them. Admin mutation requires `ADMIN_TOKEN`, always (fail
+  closed since Phase 5.2).
 - **Audit trail** — every state transition and action in D1 (`audit_log`,
   `task_transitions`); exportable via `GET /api/audit` and
   `GET /api/tasks/:id/transitions`.
@@ -517,14 +587,16 @@ Full audit: [`docs/AUDIT.md`](docs/AUDIT.md). Demo script: [`docs/DEMO.md`](docs
 git clone https://github.com/fhria5/inboxpilot
 cd inboxpilot
 npm install
-npm test                                   # 96/96, no keys needed (74 Phases 1–5.1 + 12 adversarial + 10 Phase 1 regressions)
+npm test                                   # 106/106, no keys needed (8 unit + 12 Agent Core + 16 execution + 24 adversarial + 13 audit + 26 security + 7 dashboard)
 npx wrangler d1 create inboxpilot-db       # copy the database_id into wrangler.toml
 npx wrangler d1 migrations apply inboxpilot-db --remote
 npx wrangler secret put GEMINI_API_KEY     # your own Gemini key (optional: dry-run/fallback works without it)
+npx wrangler secret put ADMIN_TOKEN        # REQUIRED since Phase 5.2: any strong random value; the dashboard login uses it (Bearer token, memory-only)
 npx wrangler deploy
 ```
 
-Then open the Worker URL → dashboard → Ingest a test email → Agent Run →
+Then open the Worker URL → enter the admin token in the header field →
+dashboard → Ingest a test email → Agent Run →
 see the classification, extraction, plan and state transitions. Without a
 Google OAuth token, Execute runs dry-run and Verify honestly reports
 "not verified". To wire real Google execution: create an OAuth client in

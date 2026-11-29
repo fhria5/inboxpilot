@@ -40,14 +40,13 @@ import {
   verifyTaskApproval,
 } from './lib/security/approval.ts';
 import {
-  checkSameOrigin,
   getKillSwitchDetail,
   getKillSwitchState,
   isAccountBlocked,
   isExecutionBlocked,
   setKillSwitchState,
 } from './lib/security/killswitch.ts';
-import { logUnprotectedAdmin, requireAdminAuth } from './lib/security/admin.ts';
+import { logAuthFailure, logUnprotectedAdmin, requireAdminAuth } from './lib/security/admin.ts';
 import { analyzeRecovery, runRecovery } from './lib/security/recovery.ts';
 import { collectMetrics, listSecurityEvents, logSecurityEvent } from './lib/security/monitor.ts';
 import { verifyAuditChain } from './lib/security/audit-chain.ts';
@@ -72,21 +71,29 @@ function err(message: string, status = 400): Response {
   return json({ ok: false, error: message }, status);
 }
 
-/** Server-side admin gate (Phase 5.1) for state-changing admin operations
- *  (approve / reject / approval-requests / recover / execute / kill-switch
- *  mutation). Returns null when the call may proceed, or an error response.
- *  In sandbox mode without ADMIN_TOKEN the call is allowed but flagged and
- *  logged (`admin_unprotected`); in live mode without a token it is refused
- *  outright. The caller must include `admin_auth` in its success response
- *  so the dashboard can show the auth posture honestly. */
+/** Server-side admin gate (Phase 5.2, fail closed) for every sensitive
+ *  operation: admin mutations AND all task/audit/metrics/security reads.
+ *  Returns null when the call may proceed, or an error response.
+ *  ADMIN_TOKEN must be configured AND presented (Bearer token or X-Admin-Token);
+ *  anything else is refused with 401 — in every execution mode. There is
+ *  no unauthenticated fallback: the deployed Worker is production, and
+ *  sandbox mode only changes which Google adapters run, never who may
+ *  call. Failed calls are logged as security events (auth_failure when a
+ *  token is configured, admin_unprotected when none is) so the dashboard
+ *  warning reflects real backend state. The caller must include
+ *  `admin_auth` in its success response so the dashboard can show the
+ *  auth posture honestly. */
 async function adminGate(
   req: Request,
   env: Env,
   action: string,
-): Promise<{ res: Response } | { mode: 'token' | 'unprotected_sandbox' }> {
+): Promise<{ res: Response } | { mode: 'token' }> {
   const admin = requireAdminAuth(req, env);
-  if (!admin.ok) return { res: err(admin.error ?? 'admin token required', admin.status ?? 401) };
-  if (admin.unprotected) await logUnprotectedAdmin(env.DB, action);
+  if (!admin.ok) {
+    if (!env.ADMIN_TOKEN) await logUnprotectedAdmin(env.DB, action);
+    else await logAuthFailure(env.DB, action);
+    return { res: err(admin.error ?? 'admin token required', admin.status ?? 401) };
+  }
   return { mode: admin.mode };
 }
 
@@ -134,8 +141,11 @@ function route(method: string, pattern: string, handler: Handler) {
 }
 
 const routes = [
-  route('GET', '/api/health', async () => {
-    return json({ ok: true, service: "inboxpilot", time: new Date().toISOString() });
+  route('GET', '/api/health', async (req, env) => {
+    // Public, minimal by design: liveness + the two facts the login
+    // screen needs (execution mode, whether an admin token is configured).
+    // No task, audit, metric or secret data is exposed here.
+    return json({ ok: true, service: "inboxpilot", time: new Date().toISOString(), mode: getExecutionMode(env), admin_configured: !!env.ADMIN_TOKEN });
   }),
 
   route('POST', '/api/ingest', async (req, env) => {
@@ -191,6 +201,8 @@ const routes = [
   }),
 
   route('POST', '/api/tasks/:id/extract', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'extract');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     const gem = await extractWithGemini(env, task.subject, task.sender, task.body);
@@ -208,6 +220,8 @@ const routes = [
   }),
 
   route('POST', '/api/tasks/:id/plan', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'plan');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (!task.extraction_json) return err('run extract first', 400);
@@ -236,7 +250,6 @@ const routes = [
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
-    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const by = String(body.approved_by ?? 'user');
     const expiresInSeconds = typeof body.expires_in_seconds === 'number' ? body.expires_in_seconds : undefined;
@@ -278,7 +291,6 @@ const routes = [
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'planned' && task.status !== 'awaiting_approval') return err('task must be planned before approval', 400);
-    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const requestedBy = String(body.requested_by ?? 'user');
     const expiresInSeconds = typeof body.expires_in_seconds === 'number' ? body.expires_in_seconds : undefined;
@@ -296,6 +308,8 @@ const routes = [
   }),
 
   route('GET', '/api/tasks/:id/approval', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'approval:read');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     const request = await getLatestApprovalRequest(env.DB, id);
@@ -307,7 +321,6 @@ const routes = [
     if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
-    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const by = String(body.rejected_by ?? 'user');
     let request;
@@ -327,6 +340,8 @@ const routes = [
   }),
 
   route('GET', '/api/tasks/:id/recovery', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'recovery:read');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     const analysis = await analyzeRecovery(env.DB, id);
@@ -339,7 +354,6 @@ const routes = [
     if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
-    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const mode = getExecutionMode(env);
     const result = await runRecovery(env.DB, id, mode, env);
     if (!result) return err('task not found', 404);
@@ -348,16 +362,22 @@ const routes = [
   }),
 
   route('GET', '/api/audit/verify', async (req, env) => {
+    const gate = await adminGate(req, env, 'audit:verify');
+    if ('res' in gate) return gate.res;
     const verification = await verifyAuditChain(env.DB);
     return json({ ok: true, ...verification });
   }),
 
   route('GET', '/api/metrics', async (req, env) => {
+    const gate = await adminGate(req, env, 'metrics:read');
+    if ('res' in gate) return gate.res;
     const metrics = await collectMetrics(env.DB);
     return json({ ok: true, metrics });
   }),
 
   route('GET', '/api/security/events', async (req, env) => {
+    const gate = await adminGate(req, env, 'security:read');
+    if ('res' in gate) return gate.res;
     const url = new URL(req.url);
     const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? '50') || 50));
     const events = await listSecurityEvents(env.DB, limit);
@@ -370,7 +390,6 @@ const routes = [
     // mode-aware server-side gate as approve / kill-switch.
     const gate = await adminGate(req, env, 'execute');
     if ('res' in gate) return gate.res;
-    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     if (task.status !== 'awaiting_approval') return err('approval required before execute', 403);
@@ -431,6 +450,8 @@ const routes = [
   }),
 
   route('POST', '/api/tasks/:id/verify', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'verify');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     // Phase 3 verification records are authoritative when present.
@@ -471,15 +492,21 @@ const routes = [
     return json({ ok: true, verified: false, status: 'not_verified', checked: ['executed'], note: 'Legacy execution record found, but no independent verification records exist — the task cannot be confirmed verified.' });
   }),
 
-  route('GET', '/api/tools', async () => {
+  route('GET', '/api/tools', async (req, env) => {
+    const gate = await adminGate(req, env, 'tools:read');
+    if ('res' in gate) return gate.res;
     return json({ ok: true, tools: listToolDefinitions() });
   }),
 
   route('GET', '/api/execution/mode', async (req, env) => {
+    const gate = await adminGate(req, env, 'mode:read');
+    if ('res' in gate) return gate.res;
     return json({ ok: true, mode: getExecutionMode(env) });
   }),
 
   route('GET', '/api/tasks/:id/executions', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'executions:read');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     const executions = await listToolExecutions(env.DB, id);
@@ -488,22 +515,30 @@ const routes = [
   }),
 
   route('GET', '/api/tasks/:id', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'tasks:read');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     return json({ ok: true, task: publicTask(task) });
   }),
 
   route('GET', '/api/tasks', async (req, env) => {
+    const gate = await adminGate(req, env, 'tasks:read');
+    if ('res' in gate) return gate.res;
     const tasks = await listTasks(env.DB);
     return json({ ok: true, tasks: tasks.map(publicTask) });
   }),
 
   route('GET', '/api/audit', async (req, env) => {
+    const gate = await adminGate(req, env, 'audit:read');
+    if ('res' in gate) return gate.res;
     const entries = await listAudit(env.DB);
     return json({ ok: true, entries });
   }),
 
   route('GET', '/api/admin/kill-switch', async (req, env) => {
+    const gate = await adminGate(req, env, 'kill-switch:read');
+    if ('res' in gate) return gate.res;
     const state = await getKillSwitchState(env.DB);
     const detail = await getKillSwitchDetail(env.DB);
     const mode = getExecutionMode(env);
@@ -516,8 +551,8 @@ const routes = [
       // dashboard can state the meaning unambiguously instead of "MATI".
       scopes: detail,
       mode,
-      admin_protected: !!env.ADMIN_TOKEN,
-      admin_auth: env.ADMIN_TOKEN ? 'token_configured' : mode === 'live' ? 'live_requires_token' : 'unprotected_sandbox',
+      admin_protected: true,
+      admin_auth: 'token_configured',
     });
   }),
 
@@ -525,7 +560,6 @@ const routes = [
     // Phase 5.1: mode-aware server-side admin auth (see security/admin.ts).
     const gate = await adminGate(req, env, 'kill-switch');
     if ('res' in gate) return gate.res;
-    if (gate.mode === 'unprotected_sandbox' && !checkSameOrigin(req)) return err('cross-origin request rejected', 403);
     const body = await readJson(req);
     const on = body.enabled === true || body.enabled === '1' || body.enabled === 1;
     const scope = body.scope === 'account' ? 'account' : 'execution';
@@ -593,6 +627,8 @@ const routes = [
   }),
 
   route('POST', '/api/tasks/:id/agent-run', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'agent-run');
+    if ('res' in gate) return gate.res;
     if (await isAccountBlocked(env.DB)) return err('kill switch active (account)', 503);
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
@@ -723,6 +759,8 @@ const routes = [
   }),
 
   route('GET', '/api/tasks/:id/transitions', async (req, env, { id }) => {
+    const gate = await adminGate(req, env, 'transitions:read');
+    if ('res' in gate) return gate.res;
     const task = await getTask(env.DB, id);
     if (!task) return err('task not found', 404);
     const transitions = await listTransitions(env.DB, id);
@@ -751,7 +789,11 @@ export default {
         try {
           return await handler(req, env, {});
         } catch (e) {
-          return err(e instanceof Error ? e.message : 'internal error', 500);
+          // Never leak internals: the handler already returns intentional
+          // error messages itself; an unexpected throw becomes a generic
+          // 500. The detail goes to the Worker log (operator-only).
+          console.error('unhandled worker error:', e instanceof Error ? e.message : 'unknown');
+          return err('internal error', 500);
         }
       }
     }

@@ -170,10 +170,31 @@ class FakeD1 {
 
 // ---- Helpers ----------------------------------------------------------------
 function makeEnv(mode = 'sandbox', extra = {}) {
-  return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', EXECUTION_MODE: mode, ...extra };
+  return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', EXECUTION_MODE: mode, ADMIN_TOKEN: 'test-admin-token', ...extra };
 }
 
 async function call(env, method, path, body, headers = {}) {
+  const hasAuth = headers.Authorization || headers['X-Admin-Token'];
+  const auth = hasAuth ? {} : (env.ADMIN_TOKEN ? { Authorization: `Bearer ${env.ADMIN_TOKEN}` } : {});
+  const res = await worker.fetch(
+    new Request(`https://test.invalid${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...auth, ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    env,
+  );
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return { status: res.status, data };
+}
+
+// Explicit unauthenticated call (Phase 5.2 fail-closed tests).
+async function callNoAuth(env, method, path, body, headers = {}) {
   const res = await worker.fetch(
     new Request(`https://test.invalid${path}`, {
       method,
@@ -217,21 +238,25 @@ async function taskRow(env, id) {
   return env.DB.prepare('SELECT * FROM tasks WHERE id = ?').bind(id).first();
 }
 
-// 1. Missing admin credentials rejected ---------------------------------------
-test('1. missing admin credentials rejected: live mode without a token refuses admin operations', async () => {
-  const env = makeEnv('live');
-  const ks = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true });
-  assert.equal(ks.status, 401, JSON.stringify(ks.data));
-  assert.match(ks.data.error, /live mode/);
-  // Approve is also refused in live mode without a token.
-  const id = await plannedTask(makeEnv('sandbox'), 'a51-1-live');
-  const liveEnv = makeEnv('live');
-  const { id: id2 } = await fullFlow(liveEnv, 'a51-1-live-b', 'Meeting: Project sync', 'lia@example.com', MEET_BODY);
-  assert.equal((await call(liveEnv, 'POST', `/api/tasks/${id2}/approve`, { approved_by: 'test' })).status, 401);
-  // The same operations are allowed (flagged) in sandbox without a token.
-  const sb = await call(env, 'GET', '/api/admin/kill-switch');
-  assert.equal(sb.data.admin_auth, 'live_requires_token');
-  void id;
+// 1. Missing admin credentials rejected -------------------------------------------
+// Phase 5.2: fail closed. Without ADMIN_TOKEN configured, every admin
+// operation is refused in BOTH modes — sandbox no longer allows flagged
+// unauthenticated access.
+test('1. missing admin credentials rejected: without a token every admin operation is refused, in any mode', async () => {
+  for (const mode of ['sandbox', 'live']) {
+    const env = makeEnv(mode);
+    delete env.ADMIN_TOKEN;
+    const ks = await callNoAuth(env, 'POST', '/api/admin/kill-switch', { enabled: true });
+    assert.equal(ks.status, 401, JSON.stringify(ks.data));
+    assert.match(ks.data.error, /not configured/);
+    const metrics = await callNoAuth(env, 'GET', '/api/metrics');
+    assert.equal(metrics.status, 401, `${mode} metrics without token`);
+  }
+  // With a token the same operations work.
+  const env = makeEnv('sandbox');
+  const id = await plannedTask(env, 'a51-1-ok');
+  const appr = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' });
+  assert.equal(appr.status, 200, JSON.stringify(appr.data));
 });
 
 // 2. Invalid admin credentials rejected ----------------------------------------
@@ -242,7 +267,7 @@ test('2. invalid admin credentials rejected: wrong token is 401 in any mode', as
     assert.equal(wrongBearer.status, 401, `${mode} wrong bearer`);
     const wrongHeader = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true }, { 'X-Admin-Token': 'wrong' });
     assert.equal(wrongHeader.status, 401, `${mode} wrong x-token`);
-    const missing = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true });
+    const missing = await callNoAuth(env, 'POST', '/api/admin/kill-switch', { enabled: true });
     assert.equal(missing.status, 401, `${mode} missing token`);
     const ok = await call(env, 'POST', '/api/admin/kill-switch', { enabled: false }, { Authorization: 'Bearer correct-token' });
     assert.equal(ok.status, 200, `${mode} correct token works`);
@@ -251,19 +276,28 @@ test('2. invalid admin credentials rejected: wrong token is 401 in any mode', as
 });
 
 // 3. Protected kill switch operation --------------------------------------------
-test('3. protected kill switch operation: token gates the mutation, sandbox without a token is flagged + logged', async () => {
+// Phase 5.2: without a token the mutation is refused (401) and the refusal
+// is logged as a security event; with a token it works and persists.
+test('3. protected kill switch operation: without a token the mutation is refused and logged', async () => {
   const env = makeEnv('sandbox');
-  const unprotected = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true });
-  assert.equal(unprotected.status, 200, JSON.stringify(unprotected.data));
-  assert.equal(unprotected.data.admin_auth, 'unprotected_sandbox', 'the response must say so explicitly');
+  delete env.ADMIN_TOKEN;
+  const refused = await callNoAuth(env, 'POST', '/api/admin/kill-switch', { enabled: true });
+  assert.equal(refused.status, 401, JSON.stringify(refused.data));
+  assert.match(refused.data.error, /not configured/);
+  // The refusal is logged as a security event (real backend state).
+  env.ADMIN_TOKEN = 'test-admin-token';
   const events = await call(env, 'GET', '/api/security/events');
   assert.ok(
     events.data.events.some((e) => e.event_type === 'admin_unprotected'),
-    'an unprotected admin call must be logged as a security event',
+    'a refused admin call must be logged as a security event',
   );
+  // With the token the mutation works and the state persists.
+  const ok = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.admin_auth, 'token');
   const state = await call(env, 'GET', '/api/admin/kill-switch');
   assert.equal(state.data.execution, true, 'the state change itself still persisted');
-  assert.equal(state.data.admin_auth, 'unprotected_sandbox');
+  assert.equal(state.data.admin_auth, 'token_configured');
   assert.equal(state.data.scopes.execution.enabled, true);
   assert.ok(state.data.scopes.execution.updated_at, 'last change timestamp present');
 });
@@ -272,7 +306,7 @@ test('3. protected kill switch operation: token gates the mutation, sandbox with
 test('4. protected approval operation: approve/reject need the token when configured', async () => {
   const env = makeEnv('sandbox', { ADMIN_TOKEN: 'tok-123' });
   const id = await plannedTask(env, 'a51-4');
-  const noAuth = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' });
+  const noAuth = await callNoAuth(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' });
   assert.equal(noAuth.status, 401, JSON.stringify(noAuth.data));
   const wrong = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' }, { Authorization: 'Bearer nope' });
   assert.equal(wrong.status, 401);
@@ -281,14 +315,15 @@ test('4. protected approval operation: approve/reject need the token when config
   assert.equal(ok.data.admin_auth, 'token');
   // Reject is gated the same way.
   const id2 = await plannedTask(env, 'a51-4b');
-  const noAuthReject = await call(env, 'POST', `/api/tasks/${id2}/reject`, { rejected_by: 'test' });
+  const noAuthReject = await callNoAuth(env, 'POST', `/api/tasks/${id2}/reject`, { rejected_by: 'test' });
   assert.equal(noAuthReject.status, 401);
-  // Sandbox without a token still works, but the response says so.
+  // Sandbox without a token is refused, not flagged-and-allowed (Phase 5.2).
   const env2 = makeEnv('sandbox');
   const id3 = await plannedTask(env2, 'a51-4c');
-  const flagged = await call(env2, 'POST', `/api/tasks/${id3}/approve`, { approved_by: 'test' });
-  assert.equal(flagged.status, 200, JSON.stringify(flagged.data));
-  assert.equal(flagged.data.admin_auth, 'unprotected_sandbox');
+  delete env2.ADMIN_TOKEN;
+  const refused = await callNoAuth(env2, 'POST', `/api/tasks/${id3}/approve`, { approved_by: 'test' });
+  assert.equal(refused.status, 401, JSON.stringify(refused.data));
+  assert.match(refused.data.error, /not configured/);
 });
 
 // 5. Correct task state after clarification --------------------------------------
@@ -488,7 +523,7 @@ test('13. dashboard handles missing data safely: empty backend renders without e
   const homeRes = await worker.fetch(new Request('https://test.invalid/', { method: 'GET' }), env);
   assert.equal(homeRes.status, 200);
   const homeText = await homeRes.text();
-  assert.ok(homeText.includes('INBOX SENTINEL'));
+  assert.ok(homeText.includes('InboxPilot'));
   const metrics = await call(env, 'GET', '/api/metrics');
   assert.equal(metrics.status, 200);
   assert.equal(metrics.data.metrics.tasks.total, 0);

@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="description" content="INBOX SENTINEL — pusat operasi agen email otonom. Semua angka berasal dari API backend, tanpa angka buatan.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1522'/%3E%3Ctext x='16' y='21' font-size='13' font-weight='700' text-anchor='middle' fill='%2322d3ee' font-family='sans-serif'%3EIS%3C/text%3E%3C/svg%3E">
-<title>INBOX SENTINEL — Operations Center</title>
+<meta name="description" content="InboxPilot — Autonomous Inbox Operations Agent. Semua angka berasal dari API backend, tanpa angka buatan.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1522'/%3E%3Ctext x='16' y='21' font-size='13' font-weight='700' text-anchor='middle' fill='%2322d3ee' font-family='sans-serif'%3EIP%3C/text%3E%3C/svg%3E">
+<title>InboxPilot — Operations Center</title>
 <style>
 /* ============ Design tokens: Premium AI Operations Center (dark-first) ============ */
 :root {
@@ -515,10 +515,10 @@ dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
   <aside class="sidebar" id="sidebar" aria-label="Navigasi utama">
     <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Ciutkan sidebar" title="Ciutkan / lebarkan sidebar">‹</button>
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">IS</div>
+      <div class="brand-mark" aria-hidden="true">IP</div>
       <div>
-        <div class="brand-name">INBOX SENTINEL</div>
-        <div class="brand-sub">AI Operations Center</div>
+        <div class="brand-name">InboxPilot</div>
+        <div class="brand-sub">Autonomous Inbox Operations Agent</div>
       </div>
     </div>
     <nav class="nav" id="mainNav" aria-label="Menu utama">
@@ -548,12 +548,13 @@ dialog.wide { max-width: min(860px, calc(100vw - 32px)); }
       <span class="badge grey" id="topKillBadge">Kill switch: …</span>
       <div class="token-field" id="tokenField">
         <label for="adminToken">Token admin</label>
-        <input type="password" id="adminToken" placeholder="Bila disetel" autocomplete="off" title="Disimpan di memori browser saja, tidak pernah disimpan.">
+        <input type="password" id="adminToken" placeholder="Token admin" autocomplete="off" title="Disimpan di memori browser saja, tidak pernah disimpan. Tekan Enter untuk masuk.">
       </div>
       <button type="button" class="btn ghost icon" id="refreshBtn" aria-label="Muat ulang data" title="Muat ulang data">↻</button>
     </header>
 
     <main class="content" id="content">
+      <div id="authBanner" class="callout amber" hidden></div>
       <!-- ============ VIEW: OVERVIEW ============ -->
       <section class="view active" id="view-overview" aria-labelledby="viewTitle">
         <h2 class="section-title">Overview</h2>
@@ -846,6 +847,7 @@ const state = {
   health: null, mode: null, killSwitch: null, metrics: null,
   tasks: [], audit: [], secEvents: [], auditVerify: null, tools: null,
   pipelineTaskId: null, loaded: false, loadError: null,
+  unauthorized: false, authFailedWithToken: false,
 };
 
 function escapeHtml(s) {
@@ -866,6 +868,10 @@ async function call(method, path, body) {
   if (!res.ok && data && typeof data === "object" && !data.error) {
     data = { error: data.message || ("HTTP " + res.status), status: res.status, data };
   }
+  // Phase 5.2: track auth state from real responses — a 401 means the
+  // operator token is missing or wrong, never a loading state.
+  if (data && typeof data === "object") data._status = res.status;
+  if (res.status === 401) { state.unauthorized = true; state.authFailedWithToken = !!token; }
   return data;
 }
 
@@ -1008,11 +1014,37 @@ function renderSystemStatus() {
       : "Kill switch NONAKTIF — task baru diterima, efek samping diizinkan (bila ada approval valid). Bukan status kesehatan agen.";
     kb.className = "badge " + (on ? "red" : "green");
   }
-  const auth = state.killSwitch && state.killSwitch.admin_auth;
+  // Phase 5.2: auth posture comes from the public health endpoint
+  // (admin_configured is real backend state), not from a gated call.
+  const configured = state.health && state.health.admin_configured;
   $("sideMode").textContent = "Mode: " + (state.mode || "…")
-    + (auth === "unprotected_sandbox" ? " · admin TANPA TOKEN (demo — tanpa autentikasi)"
-      : auth === "live_requires_token" ? " · admin DIBLOKIR (live tanpa token)"
-      : auth === "token_configured" ? " · admin dilindungi token" : "");
+    + (configured === true ? " · admin dilindungi token"
+      : configured === false ? " · ADMIN_TOKEN belum disetel" : "");
+}
+
+/* Phase 5.2 — login gate. The dashboard is unusable without a token:
+ * data calls return 401, never empty data. The banner states exactly
+ * why, from the real health response and real 401s. */
+function renderAuthBanner() {
+  const b = $("authBanner");
+  if (!b) return;
+  const configured = state.health && state.health.admin_configured;
+  if (configured === false) {
+    b.hidden = false;
+    b.className = "callout red";
+    b.innerHTML = "<b>Dashboard terkunci — ADMIN_TOKEN belum dikonfigurasi di Worker.</b> Set secret ADMIN_TOKEN di Cloudflare lalu redeploy. Tanpa token, semua endpoint admin menolak dengan 401.";
+    return;
+  }
+  if (state.unauthorized) {
+    b.hidden = false;
+    b.className = "callout amber";
+    b.innerHTML = state.authFailedWithToken
+      ? "<b>Token admin salah.</b> Periksa kembali Token admin di header, lalu tekan Enter atau tombol muat ulang."
+      : "<b>Masukkan Token admin di header untuk mengakses dashboard.</b> Token hanya disimpan di memori browser.";
+    return;
+  }
+  b.hidden = true;
+  b.innerHTML = "";
 }
 
 /* ================= Component 2: MetricCard ================= */
@@ -1348,9 +1380,7 @@ function renderKillSwitchPanel() {
   const auth = ks.admin_auth;
   const authCallout = auth === "token_configured"
     ? '<div class="callout green"><b>Admin dilindungi token.</b> Perubahan kill switch memakai Token admin.</div>'
-    : auth === "live_requires_token"
-      ? '<div class="callout red"><b>Mode LIVE tanpa ADMIN_TOKEN — operasi admin DIBLOKIR.</b> Set ADMIN_TOKEN sebagai secret Worker untuk mengaktifkan kill switch.</div>'
-      : '<div class="callout amber"><b>Mode sandbox TANPA TOKEN — operasi admin berjalan tanpa autentikasi.</b> Ini hanya untuk demo; jangan jadikan produksi. Set ADMIN_TOKEN untuk menutup celah ini.</div>';
+    : '<div class="callout amber"><b>Token admin diperlukan.</b> Isi Token admin di header untuk mengubah kill switch.</div>';
   el.innerHTML = authCallout + '<div class="ks-grid">' +
     scopeCard("execution", "Execution scope", ksScopeMeaning("execution", ks.execution), ks.execution) +
     scopeCard("account", "Account scope", ksScopeMeaning("account", ks.account), ks.account) +
@@ -1531,9 +1561,16 @@ if (!("closedBy" in HTMLDialogElement.prototype)) {
 
 /* ================= Data loading ================= */
 async function loadHealth() {
-  try { state.health = await call("GET", "/api/health"); }
+  try {
+    state.health = await call("GET", "/api/health");
+    // Mode comes from the public health endpoint (the dedicated mode
+    // endpoint now requires a token). The login gate reads
+    // admin_configured from this same response.
+    if (state.health && state.health.mode) { state.mode = state.health.mode; $("execModeBadge").textContent = "Mode: " + state.mode; }
+  }
   catch (e) { state.health = null; state.loadError = e; }
   renderSystemStatus();
+  renderAuthBanner();
 }
 async function loadKillSwitch() {
   try { state.killSwitch = await call("GET", "/api/admin/kill-switch"); }
@@ -1587,6 +1624,7 @@ async function refreshAll() {
   renderTaskTable(); renderAuditTable(); renderKillSwitchPanel(); renderSecEvents(); renderAuditVerify();
   populatePipelineSelect();
   if (state.pipelineTaskId) await loadPipeline(state.pipelineTaskId);
+  renderAuthBanner();
 }
 
 /* ================= Operator actions (fungsi lama dipertahankan) ================= */
@@ -1780,11 +1818,27 @@ document.addEventListener("keydown", (e) => {
 /* ================= Init ================= */
 (async function init() {
   setView((location.hash || "").replace(/^#\/?/, "") || "overview");
+  // Phase 5.2: health first — it decides whether the dashboard can work
+  // at all (is a token configured?) before any gated call is attempted.
+  await loadHealth();
+  renderAuthBanner();
+  if (state.health && state.health.admin_configured === false) { state.loaded = true; return; }
   await loadToolsData();
   renderTools();
   await refreshAll();
+  renderAuthBanner();
   state.loaded = true;
 })();
+
+// Phase 5.2: Enter in the token field retries the login (reloads all data
+// with the new token). The token itself is never stored anywhere.
+$("adminToken").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter") return;
+  state.unauthorized = false; state.authFailedWithToken = false;
+  renderAuthBanner();
+  await refreshAll();
+  renderAuthBanner();
+});
 </script>
 </body>
 </html>

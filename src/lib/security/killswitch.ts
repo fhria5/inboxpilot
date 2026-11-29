@@ -194,34 +194,10 @@ export async function setKillSwitchState(
   return { scope, enabled, state_persisted: persisted, paused, restored };
 }
 
-/** Admin authentication. Moved to security/admin.ts (Phase 5.1): the old
- *  function returned `{ ok: true, unprotected: true }` when no ADMIN_TOKEN
- *  was configured, which silently left the endpoint unauthenticated.
- *  `requireAdminAuth` keeps that sandbox allowance explicit and refuses
- *  admin operations outright in live mode without a token. */
+/** Admin authentication. Moved to security/admin.ts. Phase 5.2 is fail
+ *  closed: ADMIN_TOKEN must be configured AND presented, in every mode.
+ *  There is no unauthenticated allowance anymore — the Phase 5.1 sandbox
+ *  allowance and the same-origin backstop were removed with it, because a
+ *  Bearer token kept in browser memory (never a cookie) cannot be
+ *  attached by a cross-origin page, so token auth alone is the gate. */
 export { requireAdminAuth as requireAdmin } from './admin.ts';
-
-/** Same-origin check for state-changing browser calls (CSRF mitigation).
- *  Requests without an Origin header (curl, tests, server-to-server) are
- *  allowed. A mismatched Origin is rejected. This is a browser-client
- *  mitigation, not a substitute for admin authentication.
- *
- *  Policy (mode-aware, 28 Nov 2026): the check is enforced ONLY when the
- *  caller authenticated via the no-token sandbox allowance
- *  (`unprotected_sandbox`). A valid ADMIN_TOKEN already proves the operator
- *  — the token lives in browser memory, is never a cookie, and cannot be
- *  attached by a cross-origin page — so token-authenticated requests skip
- *  this check. Some legitimate browser contexts (e.g. Chrome on Android)
- *  send an Origin that does not match the Worker URL, and blocking them
- *  broke the dashboard's own Approve button. */
-export function checkSameOrigin(req: Request, allowedOrigins?: string[]): boolean {
-  const origin = req.headers.get('Origin');
-  if (!origin) return true;
-  if (allowedOrigins && allowedOrigins.length > 0) return allowedOrigins.includes(origin);
-  const url = new URL(req.url);
-  try {
-    return new URL(origin).origin === url.origin;
-  } catch {
-    return false;
-  }
-}

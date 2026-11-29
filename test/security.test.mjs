@@ -1,4 +1,4 @@
-// Phase 4 security & reliability tests (19 cases).
+// Phase 4 security & reliability tests, extended with Phase 5.2 fail-closed auth tests (26 cases).
 // Generic in-memory fake D1 (same design as the Phase 3 execution tests),
 // extended with the Phase 4 tables: approval_requests, security_events,
 // kill_switch_state, recovery_records, agent_health.
@@ -167,11 +167,33 @@ class FakeD1 {
 }
 
 // ---- Helpers ----------------------------------------------------------------
+// Phase 5.2: tests authenticate by default (the operator token), mirroring
+// the dashboard. Use callNoAuth for explicit unauthenticated calls.
 function makeEnv(mode = 'sandbox', extra = {}) {
-  return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', EXECUTION_MODE: mode, ...extra };
+  return { DB: new FakeD1(), TIMEZONE: 'Asia/Makassar', EXECUTION_MODE: mode, ADMIN_TOKEN: 'test-admin-token', ...extra };
 }
 
 async function call(env, method, path, body, headers = {}) {
+  const hasAuth = headers.Authorization || headers['X-Admin-Token'];
+  const auth = hasAuth ? {} : (env.ADMIN_TOKEN ? { Authorization: `Bearer ${env.ADMIN_TOKEN}` } : {});
+  const res = await worker.fetch(
+    new Request(`https://test.invalid${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...auth, ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    env,
+  );
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return { status: res.status, data };
+}
+
+async function callNoAuth(env, method, path, body, headers = {}) {
   const res = await worker.fetch(
     new Request(`https://test.invalid${path}`, {
       method,
@@ -576,7 +598,7 @@ test('16. concurrent task safety: two simultaneous executions create one side ef
 // 17. Unauthorized kill switch request -------------------------------------------
 test('17. unauthorized kill switch request: admin token is enforced when configured', async () => {
   const env = makeEnv('sandbox', { ADMIN_TOKEN: 'test-admin-token' });
-  const noAuth = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true });
+  const noAuth = await callNoAuth(env, 'POST', '/api/admin/kill-switch', { enabled: true });
   assert.equal(noAuth.status, 401, JSON.stringify(noAuth.data));
   const wrong = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true }, { Authorization: 'Bearer wrong' });
   assert.equal(wrong.status, 401);
@@ -588,49 +610,205 @@ test('17. unauthorized kill switch request: admin token is enforced when configu
   assert.equal(off.status, 200, JSON.stringify(off.data));
   assert.equal(off.data.kill_switch, '0');
   const state = await call(env, 'GET', '/api/admin/kill-switch');
+  assert.equal(state.status, 200, JSON.stringify(state.data));
   assert.equal(state.data.admin_protected, true);
+  assert.equal(state.data.admin_auth, 'token_configured');
+  // The state read is protected too.
+  const stateNoAuth = await callNoAuth(env, 'GET', '/api/admin/kill-switch');
+  assert.equal(stateNoAuth.status, 401, 'kill-switch state is not public');
 });
 
 // 18. Dashboard access authorization ---------------------------------------------
-test('18. dashboard access authorization: dashboard loads, metrics hide secrets, cross-origin writes are rejected', async () => {
+// Phase 5.2: the origin check is gone — the token is the only control.
+// A foreign Origin + valid token works; anything without a token is 401.
+test('18. dashboard access authorization: dashboard loads, metrics hide secrets, and only the token gates access', async () => {
   const env = makeEnv();
   const home = await callRaw(env, 'GET', '/');
   assert.equal(home.status, 200);
   assert.ok(home.text.includes('InboxPilot'), 'dashboard HTML served');
+  // Sensitive reads refuse without a token.
+  const metricsNoAuth = await callNoAuth(env, 'GET', '/api/metrics');
+  assert.equal(metricsNoAuth.status, 401, JSON.stringify(metricsNoAuth.data));
+  // ...with a token they work and expose no secrets.
   const metrics = await call(env, 'GET', '/api/metrics');
   assert.equal(metrics.status, 200, JSON.stringify(metrics.data));
   assert.ok(metrics.data.metrics, 'metrics payload present');
   assert.ok(typeof metrics.data.metrics.pending_approvals === 'number');
   assert.ok(!JSON.stringify(metrics.data).includes('GOCSPX'), 'no secrets in metrics');
   assert.ok(!JSON.stringify(metrics.data).includes('sk-'), 'no api keys in metrics');
-  // Cross-origin state-changing requests are rejected.
-  const evilKs = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true }, { Origin: 'https://evil.example.com' });
-  assert.equal(evilKs.status, 403, JSON.stringify(evilKs.data));
+  assert.ok(!JSON.stringify(metrics.data).includes('test-admin-token'), 'the admin token itself is never returned');
+  // Origin is no longer a control: a foreign Origin + valid token works,
+  // and a foreign Origin without a token is 401 (not 403).
+  const auth = { Authorization: 'Bearer test-admin-token', Origin: 'https://evil.example.com' };
+  const ks = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true }, auth);
+  assert.equal(ks.status, 200, JSON.stringify(ks.data));
+  await call(env, 'POST', '/api/admin/kill-switch', { enabled: false }, auth);
+  const evilNoAuth = await callNoAuth(env, 'POST', '/api/admin/kill-switch', { enabled: true }, { Origin: 'https://evil.example.com' });
+  assert.equal(evilNoAuth.status, 401, JSON.stringify(evilNoAuth.data));
+  // With the token, approve works regardless of Origin.
   const id = await plannedTask(env, 'sec-18');
-  const evilApprove = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' }, { Origin: 'https://evil.example.com' });
-  assert.equal(evilApprove.status, 403, JSON.stringify(evilApprove.data));
-  // Same-origin (no Origin header, e.g. curl) still works.
+  const appr = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' }, auth);
+  assert.equal(appr.status, 200, JSON.stringify(appr.data));
+});
+
+// 19. Fail closed without a token -------------------------------------------------
+// Phase 5.2: no ADMIN_TOKEN configured → every admin operation is refused,
+// in sandbox AND in live mode. There is no no-token bypass in any mode.
+test('19. fail closed without a token: no admin operation works in any mode without ADMIN_TOKEN configured', async () => {
+  for (const mode of ['sandbox', 'live']) {
+    const env = makeEnv(mode);
+    delete env.ADMIN_TOKEN;
+    const ks = await callNoAuth(env, 'POST', '/api/admin/kill-switch', { enabled: true });
+    assert.equal(ks.status, 401, `${mode} kill-switch without token`);
+    assert.match(ks.data.error, /not configured/);
+    const metrics = await callNoAuth(env, 'GET', '/api/metrics');
+    assert.equal(metrics.status, 401, `${mode} metrics without token`);
+    const tasks = await callNoAuth(env, 'GET', '/api/tasks');
+    assert.equal(tasks.status, 401, `${mode} tasks without token`);
+  }
+  // With a token the same operations work.
+  const env = makeEnv('sandbox');
+  const id = await plannedTask(env, 'sec-19');
   const appr = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' });
   assert.equal(appr.status, 200, JSON.stringify(appr.data));
 });
 
-// 19. Token-authenticated admin requests bypass the origin check ---------------
-test('19. token-authenticated admin requests bypass the origin check: a valid ADMIN_TOKEN proves the operator; the check stays only for the no-token sandbox case', async () => {
-  const env = makeEnv('sandbox', { ADMIN_TOKEN: 'test-admin-token' });
-  const auth = { Authorization: 'Bearer test-admin-token', Origin: 'https://evil.example.com' };
-  // Foreign Origin + valid token: kill-switch toggle works.
-  const on = await call(env, 'POST', '/api/admin/kill-switch', { enabled: true }, auth);
-  assert.equal(on.status, 200, JSON.stringify(on.data));
-  assert.equal(on.data.kill_switch, '1');
-  const off = await call(env, 'POST', '/api/admin/kill-switch', { enabled: false }, auth);
-  assert.equal(off.status, 200, JSON.stringify(off.data));
-  assert.equal(off.data.kill_switch, '0');
-  // Foreign Origin + valid token: approve works (was 403 before the fix).
-  const id = await plannedTask(env, 'sec-19');
-  const appr = await call(env, 'POST', `/api/tasks/${id}/approve`, { approved_by: 'test' }, auth);
-  assert.equal(appr.status, 200, JSON.stringify(appr.data));
-  // Without a token the foreign Origin is still rejected (backstop intact).
-  const env2 = makeEnv();
-  const evil = await call(env2, 'POST', '/api/admin/kill-switch', { enabled: true }, { Origin: 'https://evil.example.com' });
-  assert.equal(evil.status, 403, JSON.stringify(evil.data));
+// ---- Phase 5.2: fail-closed admin authentication --------------------------------
+// 20. Fail-closed matrix sweep ----------------------------------------------------
+test('20. fail-closed matrix sweep: every sensitive endpoint refuses without a token, in both modes', async () => {
+  const sensitive = [
+    ['GET', '/api/tasks'],
+    ['GET', '/api/tasks/task_nope'],
+    ['GET', '/api/tasks/task_nope/executions'],
+    ['GET', '/api/tasks/task_nope/transitions'],
+    ['GET', '/api/tasks/task_nope/approval'],
+    ['GET', '/api/tasks/task_nope/recovery'],
+    ['GET', '/api/audit'],
+    ['GET', '/api/audit/verify'],
+    ['GET', '/api/metrics'],
+    ['GET', '/api/security/events'],
+    ['GET', '/api/tools'],
+    ['GET', '/api/execution/mode'],
+    ['GET', '/api/admin/kill-switch'],
+    ['POST', '/api/tasks/task_nope/extract'],
+    ['POST', '/api/tasks/task_nope/plan'],
+    ['POST', '/api/tasks/task_nope/agent-run'],
+    ['POST', '/api/tasks/task_nope/verify'],
+    ['POST', '/api/tasks/task_nope/approve'],
+    ['POST', '/api/tasks/task_nope/reject'],
+    ['POST', '/api/tasks/task_nope/approval-requests'],
+    ['POST', '/api/tasks/task_nope/recover'],
+    ['POST', '/api/tasks/task_nope/execute'],
+    ['POST', '/api/admin/kill-switch'],
+  ];
+  for (const mode of ['sandbox', 'live']) {
+    const env = makeEnv(mode);
+    delete env.ADMIN_TOKEN;
+    for (const [method, path] of sensitive) {
+      const r = await callNoAuth(env, method, path, method === 'POST' ? {} : undefined);
+      assert.equal(r.status, 401, `${mode} ${method} ${path} must be 401, got ${r.status}`);
+      assert.match(String(r.data.error || ''), /admin token/);
+    }
+  }
+});
+
+// 21. Valid operator + public health ---------------------------------------------
+test('21. valid operator can access authorized dashboard data; public health stays minimal', async () => {
+  const env = makeEnv();
+  const health = await callNoAuth(env, 'GET', '/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.data.ok, true);
+  assert.equal(health.data.admin_configured, true);
+  assert.equal(health.data.mode, 'sandbox');
+  assert.ok(!('tasks' in health.data) && !JSON.stringify(health.data).includes('test-admin-token'), 'health exposes no operational data or secrets');
+  const { id } = await fullFlow(env, 'sec-21', 'Meeting: Project sync', 'lia@example.com', MEET_BODY);
+  for (const path of [
+    `/api/tasks/${id}`,
+    '/api/tasks',
+    '/api/audit',
+    '/api/metrics',
+    '/api/security/events',
+    '/api/tools',
+    '/api/execution/mode',
+    `/api/tasks/${id}/executions`,
+    `/api/tasks/${id}/transitions`,
+    `/api/tasks/${id}/approval`,
+    `/api/tasks/${id}/recovery`,
+    '/api/audit/verify',
+    '/api/admin/kill-switch',
+  ]) {
+    const r = await call(env, 'GET', path);
+    assert.equal(r.status, 200, `GET ${path} with token must be 200, got ${r.status}`);
+  }
+});
+
+// 22. Frontend source contains no administrative secret ----------------------------
+test('22. frontend source contains no administrative secret', async () => {
+  const env = makeEnv();
+  const home = await callRaw(env, 'GET', '/');
+  assert.equal(home.status, 200);
+  assert.ok(!home.text.includes('test-admin-token'), 'the admin token value must never appear in served HTML');
+  assert.ok(!/ADMIN_TOKEN\s*=\s*['"][^'"]+['"]/.test(home.text), 'no hardcoded ADMIN_TOKEN assignment');
+  assert.ok(!home.text.includes('localStorage') && !home.text.includes('sessionStorage'), 'token stays memory-only');
+});
+
+// 23. API responses never contain secret values -----------------------------------
+test('23. API responses never contain secret values', async () => {
+  const env = makeEnv('sandbox', { ADMIN_TOKEN: 'test-admin-token', GOOGLE_CLIENT_SECRET: 'GOCSPX-fakeSecret123' });
+  const { id } = await fullFlow(env, 'sec-23', 'Meeting: Project sync', 'lia@example.com', MEET_BODY);
+  for (const path of ['/api/tasks', `/api/tasks/${id}`, '/api/audit', '/api/audit/verify', '/api/metrics', '/api/security/events', '/api/admin/kill-switch', '/api/health']) {
+    const r = await call(env, 'GET', path);
+    assert.equal(r.status, 200, path);
+    const text = JSON.stringify(r.data);
+    assert.ok(!text.includes('test-admin-token'), `${path} leaks ADMIN_TOKEN`);
+    assert.ok(!text.includes('GOCSPX-fakeSecret123'), `${path} leaks GOOGLE_CLIENT_SECRET`);
+  }
+});
+
+// 24. Unauthorized requests are recorded ------------------------------------------
+test('24. unauthorized requests are recorded as security events', async () => {
+  const env = makeEnv();
+  delete env.ADMIN_TOKEN;
+  const denied = await callNoAuth(env, 'GET', '/api/metrics');
+  assert.equal(denied.status, 401);
+  // Re-authenticate (same D1) and read the events.
+  env.ADMIN_TOKEN = 'test-admin-token';
+  const events = await call(env, 'GET', '/api/security/events');
+  assert.equal(events.status, 200, JSON.stringify(events.data));
+  assert.ok(events.data.events.some((e) => e.event_type === 'admin_unprotected'), 'the refused call must be logged as admin_unprotected');
+  // Wrong credentials with a configured token log auth_failure.
+  const wrong = await call(env, 'GET', '/api/metrics', undefined, { Authorization: 'Bearer nope' });
+  assert.equal(wrong.status, 401);
+  const events2 = await call(env, 'GET', '/api/security/events');
+  assert.ok(events2.data.events.some((e) => e.event_type === 'auth_failure'), 'wrong credentials must be logged as auth_failure');
+});
+
+// 25. No accidental sandbox bypass --------------------------------------------------
+test('25. sandbox authentication cannot be enabled accidentally: no header, origin or mode combination bypasses the gate', async () => {
+  const env = makeEnv('sandbox');
+  delete env.ADMIN_TOKEN;
+  const variants = [
+    {},
+    { Origin: 'https://inboxpilot.fahriannor07.workers.dev' },
+    { 'X-Admin-Token': '' },
+    { Authorization: 'Bearer ' },
+  ];
+  for (const headers of variants) {
+    const r = await callNoAuth(env, 'POST', '/api/admin/kill-switch', { enabled: true }, headers);
+    assert.equal(r.status, 401, `headers ${JSON.stringify(headers)} must not bypass auth`);
+  }
+  // Live mode behaves identically.
+  const live = makeEnv('live');
+  delete live.ADMIN_TOKEN;
+  const r = await callNoAuth(live, 'GET', '/api/tasks');
+  assert.equal(r.status, 401);
+});
+
+// 26. Logs redact authorization credentials -----------------------------------------
+test('26. logs redact authorization credentials', async () => {
+  assert.ok(!redactSecrets('Authorization: Bearer abcDEF123456').includes('abcDEF123456'), 'bearer token must be redacted');
+  const env = makeEnv();
+  await audit(env.DB, 't-bearer', 'test_action', 'Authorization: Bearer abcDEF123456');
+  const list = await call(env, 'GET', '/api/audit');
+  assert.ok(!JSON.stringify(list.data).includes('abcDEF123456'), 'bearer token must not appear in audit logs');
 });

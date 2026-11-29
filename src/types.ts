@@ -1,4 +1,4 @@
-// Shared types for the Inbox Sentinel worker (fresh implementation).
+// Shared types for the InboxPilot worker (fresh implementation).
 export type TaskStatus =
   | 'received'
   | 'extracted'
@@ -35,8 +35,10 @@ export interface Env {
   GEMINI_MODEL?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  /** Optional admin token for POST /api/admin/kill-switch. When unset the
-   *  endpoint is unprotected (documented insecure default). */
+  /** Admin token for all sensitive endpoints (Phase 5.2, fail closed).
+   *  REQUIRED: when unset, every admin/operator endpoint refuses with
+   *  401 — in every execution mode. Set it as a Worker secret
+   *  (`wrangler secret put ADMIN_TOKEN`); never commit it, never log it. */
   ADMIN_TOKEN?: string;
 }
 
